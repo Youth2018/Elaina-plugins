@@ -1,0 +1,383 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>今日老婆</title>
+<style>
+  :root{
+    --bg:#f5f6fa; --card:#fff; --card2:#f0f2f7; --fg:#1f2330;
+    --mut:#8a90a2; --bd:#e3e6ef; --accent:#5b6cff; --ok:#16a34a; --err:#dc2626;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC',sans-serif;
+       background:var(--bg);color:var(--fg);padding:18px;font-size:14px}
+  h2{font-size:16px;margin-bottom:4px}
+  .sub{color:var(--mut);font-size:12px;margin-bottom:14px}
+  .card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:18px;margin-bottom:14px}
+  .row{display:flex;align-items:center;gap:10px;margin-bottom:14px;flex-wrap:wrap}
+  label{font-weight:600;min-width:92px}
+  input[type=text],input[type=number],textarea,select{
+    background:var(--card2);border:1px solid var(--bd);border-radius:8px;padding:9px 11px;
+    color:var(--fg);font-size:14px;font-family:inherit;flex:1;min-width:160px;outline:none}
+  input:focus,textarea:focus,select:focus{border-color:var(--accent)}
+  textarea{width:100%;min-height:80px;resize:vertical;line-height:1.6}
+  select{max-width:200px}
+  .hint{color:var(--mut);font-size:12px;margin-top:4px;flex-basis:100%}
+  .hint code{background:var(--card2);border:1px solid var(--bd);border-radius:4px;padding:1px 5px;font-size:12px}
+  button{background:var(--accent);color:#fff;border:none;border-radius:8px;padding:9px 16px;
+         cursor:pointer;font-size:14px;transition:.15s}
+  button.ghost{background:var(--card2);color:var(--fg);border:1px solid var(--bd)}
+  button.ghost:hover{border-color:var(--accent);color:var(--accent)}
+  button.danger{background:var(--err)}
+  button:active{transform:translateY(1px)}
+  /* switch */
+  .switch{display:inline-flex;align-items:center;gap:8px;cursor:pointer;user-select:none}
+  .switch .knob{width:42px;height:24px;border-radius:12px;background:var(--bd);position:relative;transition:.2s}
+  .switch .knob::after{content:'';position:absolute;top:2px;left:2px;width:20px;height:20px;border-radius:50%;
+       background:#fff;transition:.2s;box-shadow:0 1px 3px rgba(0,0,0,.2)}
+  .switch.on .knob{background:var(--accent)}
+  .switch.on .knob::after{left:20px}
+  /* button preview */
+  .btn-preview{display:inline-block;padding:6px 14px;border-radius:6px;margin:4px;font-size:13px}
+  .btn-preview.s0{background:#f0f2f7;color:var(--fg);border:1px solid var(--bd)}
+  .btn-preview.s1{background:transparent;color:var(--accent);border:2px solid var(--accent)}
+  .btn-preview.s2{background:transparent;color:var(--fg);border:2px solid var(--fg)}
+  .btn-preview.s3{background:transparent;color:var(--err);border:2px solid var(--fg)}
+  .btn-preview.s4{background:var(--accent);color:#fff;border:none}
+  /* button editor */
+  .btn-row-card{background:var(--card2);border:1px solid var(--bd);border-radius:8px;padding:12px;margin-bottom:10px}
+  .btn-row-label{color:var(--mut);font-size:12px;margin-bottom:8px;font-weight:600}
+  .btn-item{display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap}
+  .btn-item input,.btn-item select{min-width:100px;flex:1}
+  .btn-item .btn-type{max-width:120px}
+  .btn-item .btn-style{max-width:140px}
+  .btn-item .btn-actions{display:flex;gap:4px}
+  .icon-btn{width:28px;height:28px;border:1px solid var(--bd);background:var(--card2);color:var(--mut);
+    border-radius:6px;cursor:pointer;font-size:12px;display:inline-flex;align-items:center;justify-content:center;transition:.15s}
+  .icon-btn:hover{border-color:var(--accent);color:var(--accent)}
+  .icon-btn.del:hover{border-color:var(--err);color:var(--err)}
+  /* preview area */
+  .preview-box{background:var(--bg);border:1px dashed var(--bd);border-radius:8px;padding:14px;
+    font-size:13px;line-height:1.8;white-space:pre-wrap;word-break:break-word}
+  .preview-avatars{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+  .preview-avatars .avatar-group{display:flex;align-items:center;gap:8px}
+  .preview-avatars .avatar-group img{width:50px;height:50px;border-radius:50%;border:2px solid var(--bd)}
+  .preview-avatars .avatar-group .name{font-size:14px;font-weight:600}
+  .preview-avatars .arrow{font-size:20px;color:var(--accent)}
+  /* toast */
+  .toast{position:fixed;bottom:22px;left:50%;transform:translateX(-50%) translateY(20px);
+    background:#1f2330;color:#fff;padding:10px 18px;border-radius:8px;opacity:0;transition:.25s;pointer-events:none;z-index:200}
+  .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+  .hidden{display:none}
+  .toolbar{display:flex;gap:10px;align-items:center;margin-bottom:12px;flex-wrap:wrap}
+  .section-title{font-size:15px;font-weight:700;color:var(--fg);margin-bottom:10px;
+    padding-bottom:6px;border-bottom:2px solid var(--accent);display:inline-block}
+  .md-ref{background:var(--card2);border:1px solid var(--bd);border-radius:8px;padding:12px;margin-top:12px;
+    font-size:12px;line-height:1.8}
+  .md-ref code{background:var(--card);border:1px solid var(--bd);border-radius:4px;padding:1px 6px;color:var(--accent)}
+</style>
+</head>
+<body>
+  <h2>今日老婆</h2>
+  <div class="sub">从群成员中随机抽取今日老婆 · 自定义文本与按钮 · 每日冷却</div>
+
+  <!-- ========== 基本配置 ========== -->
+  <div class="card">
+    <div class="section-title">基本配置</div>
+
+    <div class="row">
+      <label>自定义文本</label>
+      <input type="text" id="cfg-custom-text" placeholder="今天你的老婆是">
+      <div class="hint">显示在两个头像之间的文本内容, 支持 Markdown 语法</div>
+    </div>
+
+    <div class="row">
+      <label>冷却时间</label>
+      <input type="number" id="cfg-cooldown" value="24" min="1" max="720" step="1">
+      <span style="color:var(--mut);font-size:13px">小时</span>
+      <div class="hint">每人每群每日抽一次, 设 0 则无冷却</div>
+    </div>
+
+    <div class="row">
+      <label>排除自己</label>
+      <div class="switch" id="sw-exclude" onclick="toggleExclude()"><span class="knob"></span><span id="sw-exclude-text">开启</span></div>
+      <div class="hint">开启后不会把自己抽为老婆, 关闭则可能抽到自己</div>
+    </div>
+
+    <div class="row">
+      <label>无候选人提示</label>
+      <input type="text" id="cfg-fallback-nopool" placeholder="群里没有可选的老婆候选人~">
+      <div class="hint">当群内无其他成员时显示的提示</div>
+    </div>
+
+    <div class="row">
+      <label>仅自己提示</label>
+      <input type="text" id="cfg-fallback-onlyself" placeholder="这个群里只有你一个人，老婆只能是你自己了~">
+      <div class="hint">当排除自己后只剩自己时显示的提示</div>
+    </div>
+
+    <div class="toolbar">
+      <button onclick="saveConfig()">💾 保存配置</button>
+      <button class="ghost" onclick="loadConfig()">↻ 刷新</button>
+    </div>
+  </div>
+
+  <!-- ========== 消息按钮编辑 ========== -->
+  <div class="card">
+    <div class="section-title">消息按钮</div>
+    <div class="hint" style="margin-bottom:10px">
+      添加按钮后, 今日老婆的回复消息底部会附带这些按钮。
+      按钮格式: 二维数组 (行×列), 每行一组按钮。
+    </div>
+
+    <div id="btn-editor"></div>
+
+    <div class="toolbar">
+      <button onclick="addBtnRow()">+ 添加一行按钮</button>
+      <button class="ghost" onclick="previewButtons()">👁 预览按钮</button>
+    </div>
+
+    <div id="btn-preview-area" class="hidden" style="margin-top:10px">
+      <div style="font-size:12px;color:var(--mut);margin-bottom:6px">按钮预览:</div>
+      <div id="btn-preview-render"></div>
+    </div>
+  </div>
+
+  <!-- ========== 消息预览 ========== -->
+  <div class="card">
+    <div class="section-title">消息预览</div>
+    <div class="hint" style="margin-bottom:10px">模拟今日老婆的回复消息格式 (头像用占位图)</div>
+
+    <div class="preview-box">
+      <div class="preview-avatars">
+        <div class="avatar-group">
+          <img src="https://q.qlogo.cn/qqapp/1024/placeholder_me/100" alt="你">
+          <div class="name">&lt;@你的ID&gt;</div>
+        </div>
+        <div class="arrow">→</div>
+        <div id="preview-text" style="font-weight:600;color:var(--accent);font-size:15px">今天你的老婆是</div>
+        <div class="arrow">→</div>
+        <div class="avatar-group">
+          <img src="https://q.qlogo.cn/qqapp/1024/placeholder_wife/100" alt="老婆">
+          <div class="name">&lt;@老婆ID&gt;</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="md-ref">
+      <b>Markdown 语法参考:</b><br>
+      <code>![描述 #宽 #高](url)</code> — 显示图片 (头像)<br>
+      <code>&lt;@openid&gt;</code> — @ 群成员<br>
+      <code>[文字](mqqapi://aio/inlinecmd?command=指令)</code> — 蓝字按钮
+    </div>
+  </div>
+
+  <!-- ========== 冷却管理 ========== -->
+  <div class="card">
+    <div class="section-title">冷却管理</div>
+    <div class="toolbar">
+      <button class="danger" onclick="resetAllCooldown()">🗑 重置所有群冷却</button>
+      <button class="ghost" onclick="loadConfig()">↻ 刷新状态</button>
+    </div>
+    <div class="hint">重置后所有人可以重新抽取今日老婆</div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+<script>
+// ===== token + API =====
+const qs = new URLSearchParams(location.search);
+const TOKEN = qs.get('token') || '';
+const _bm = location.pathname.match(/^(.*)\/api\/web-pages\//);
+const API = (_bm ? _bm[1] : '') + '/api/ext/todaywife';
+
+let CONFIG = { custom_text:'', cooldown_hours:24, exclude_self:true, buttons:[],
+               fallback_no_pool:'', fallback_only_self:'' };
+let BUTTONS = [];
+
+function $(id){ return document.getElementById(id); }
+function esc(s){ return (s==null?'':String(s)).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function toast(m){ const t=$('toast'); t.textContent=m; t.classList.add('show'); setTimeout(()=>t.classList.remove('show'),1800); }
+function hdr(){ return {'Content-Type':'application/json','Authorization':'Bearer '+TOKEN}; }
+async function api(path, method, body){
+  const sep = path.includes('?') ? '&' : '?';
+  const r = await fetch(API+path+(method==='GET'?(sep+'token='+TOKEN):''), {
+    method: method||'GET', headers: hdr(), body: body?JSON.stringify(body):undefined });
+  return r.json();
+}
+
+// 同步后台主题色
+function applyTheme(){
+  let ps=null;
+  try{ if(window.parent && window.parent!==window) ps=getComputedStyle(window.parent.document.documentElement); }catch(e){ ps=null; }
+  if(!ps) return;
+  const g=n=>ps.getPropertyValue(n).trim();
+  const map={'--bg':['--bg','--background'],'--card':['--bg2','--bg-float','--card'],
+    '--card2':['--bg3','--bg2'],'--fg':['--text','--fg'],
+    '--mut':['--text3','--text2','--muted'],'--bd':['--border','--bd'],
+    '--accent':['--primary','--accent']};
+  const root=document.documentElement.style;
+  for(const k in map){ for(const v of map[k]){ const val=g(v); if(val){ root.setProperty(k,val); break; } } }
+}
+
+// ===== 加载配置 =====
+async function loadConfig(){
+  const j = await api('/config','GET');
+  if(!j.ok){ toast('加载失败'); return; }
+  CONFIG = j.data || CONFIG;
+  BUTTONS = CONFIG.buttons || [];
+  renderConfig();
+  renderBtnEditor();
+  updatePreview();
+}
+
+function renderConfig(){
+  $('cfg-custom-text').value = CONFIG.custom_text || '';
+  $('cfg-cooldown').value = CONFIG.cooldown_hours || 24;
+  $('cfg-fallback-nopool').value = CONFIG.fallback_no_pool || '';
+  $('cfg-fallback-onlyself').value = CONFIG.fallback_only_self || '';
+
+  $('sw-exclude').classList.toggle('on', !!CONFIG.exclude_self);
+  $('sw-exclude-text').textContent = CONFIG.exclude_self ? '开启' : '关闭';
+}
+
+function toggleExclude(){
+  CONFIG.exclude_self = !CONFIG.exclude_self;
+  $('sw-exclude').classList.toggle('on', !!CONFIG.exclude_self);
+  $('sw-exclude-text').textContent = CONFIG.exclude_self ? '开启' : '关闭';
+}
+
+// ===== 保存配置 =====
+async function saveConfig(){
+  const payload = {
+    custom_text: $('cfg-custom-text').value,
+    cooldown_hours: parseInt($('cfg-cooldown').value, 10) || 24,
+    exclude_self: CONFIG.exclude_self,
+    fallback_no_pool: $('cfg-fallback-nopool').value,
+    fallback_only_self: $('cfg-fallback-onlyself').value,
+    buttons: BUTTONS,
+  };
+  const j = await api('/config','POST', payload);
+  if(j.ok){ toast('✅ 配置已保存, 实时生效'); }
+  else toast(j.message || '保存失败');
+}
+
+// ===== 消息预览 =====
+function updatePreview(){
+  $('preview-text').textContent = $('cfg-custom-text').value || '今天你的老婆是';
+}
+
+$('cfg-custom-text').oninput = updatePreview;
+
+// ===== 消息按钮编辑器 =====
+const BTN_TYPES = [
+  {value:0, label:'跳转链接'},
+  {value:1, label:'回调按钮'},
+  {value:2, label:'输入指令'},
+];
+const BTN_STYLES = [
+  {value:0, label:'灰框'},
+  {value:1, label:'蓝框蓝字'},
+  {value:2, label:'黑框'},
+  {value:3, label:'黑框红字'},
+  {value:4, label:'蓝底白字'},
+];
+
+function renderBtnEditor(){
+  const box = $('btn-editor');
+  if(!BUTTONS.length){
+    box.innerHTML = '<div style="color:var(--mut);text-align:center;padding:20px">暂无按钮, 点击「添加一行按钮」开始配置</div>';
+    return;
+  }
+  box.innerHTML = BUTTONS.map((row, ri) => {
+    const rowHtml = row.map((btn, bi) => `
+      <div class="btn-item">
+        <input type="text" value="${esc(btn.text||'')}" placeholder="按钮文字"
+               onchange="updateBtn(${ri},${bi},'text',this.value)" style="min-width:120px">
+        <select class="btn-type" onchange="updateBtn(${ri},${bi},'type',parseInt(this.value))">
+          ${BTN_TYPES.map(t=>`<option value="${t.value}" ${btn.type===t.value?'selected':''}>${t.label}</option>`).join('')}
+        </select>
+        <input type="text" value="${esc(btn.data||btn.link||'')}" placeholder="URL/回调/指令"
+               onchange="updateBtn(${ri},${bi},'data',this.value)" style="min-width:140px">
+        <select class="btn-style" onchange="updateBtn(${ri},${bi},'style',parseInt(this.value))">
+          ${BTN_STYLES.map(s=>`<option value="${s.value}" ${btn.style===s.value?'selected':''}>${s.label}</option>`).join('')}
+        </select>
+        <div class="btn-actions">
+          <button class="icon-btn" title="复制" onclick="dupBtn(${ri},${bi})">⧉</button>
+          <button class="icon-btn del" title="删除" onclick="delBtn(${ri},${bi})">✕</button>
+        </div>
+      </div>
+    `).join('');
+
+    return `<div class="btn-row-card">
+      <div class="btn-row-label">第 ${ri+1} 行按钮</div>
+      ${rowHtml}
+      <button class="ghost" style="font-size:12px;padding:5px 10px" onclick="addBtn(${ri})">+ 添加按钮</button>
+      <button class="icon-btn del" style="float:right" title="删除整行" onclick="delBtnRow(${ri})">✕ 删除行</button>
+    </div>`;
+  }).join('');
+}
+
+function updateBtn(ri, bi, key, value){
+  if(key==='data' && BUTTONS[ri][bi].type === 0){
+    BUTTONS[ri][bi].link = value;
+  }
+  BUTTONS[ri][bi][key] = value;
+}
+
+function addBtnRow(){
+  BUTTONS.push([{text:'今日老婆', type:2, data:'今日老婆', style:1}]);
+  renderBtnEditor();
+}
+
+function addBtn(ri){
+  BUTTONS[ri].push({text:'按钮', type:2, data:'', style:1});
+  renderBtnEditor();
+}
+
+function delBtnRow(ri){
+  BUTTONS.splice(ri, 1);
+  renderBtnEditor();
+}
+
+function delBtn(ri, bi){
+  BUTTONS[ri].splice(bi, 1);
+  if(!BUTTONS[ri].length) BUTTONS.splice(ri, 1);
+  renderBtnEditor();
+}
+
+function dupBtn(ri, bi){
+  const copy = Object.assign({}, BUTTONS[ri][bi]);
+  BUTTONS[ri].splice(bi+1, 0, copy);
+  renderBtnEditor();
+}
+
+// ===== 按钮预览 =====
+function previewButtons(){
+  const area = $('btn-preview-area');
+  area.classList.remove('hidden');
+  const render = $('btn-preview-render');
+  if(!BUTTONS.length){
+    render.innerHTML = '<span style="color:var(--mut)">暂无按钮</span>';
+    return;
+  }
+  render.innerHTML = BUTTONS.map(row =>
+    row.map(btn => `<span class="btn-preview s${btn.style||1}">${esc(btn.text||'按钮')}</span>`).join(' ')
+  ).join('<br>');
+}
+
+// ===== 冷却管理 =====
+async function resetAllCooldown(){
+  if(!confirm('确定重置所有群的今日老婆冷却?')) return;
+  const j = await api('/reset_cooldown','POST');
+  if(j.ok) toast('✅ 所有群冷却已重置');
+  else toast(j.message || '重置失败');
+}
+
+// ===== 初始化 =====
+applyTheme();
+loadConfig();
+</script>
+</body>
+</html>

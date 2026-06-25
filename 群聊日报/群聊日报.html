@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>群聊日报</title>
+<style>
+  :root{
+    --bg:#f5f6fa; --card:#fff; --card2:#f0f2f7; --fg:#1f2330;
+    --mut:#8a90a2; --bd:#e3e6ef; --accent:#5b6cff; --ok:#16a34a; --err:#dc2626; --warn:#f59e0b;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC',sans-serif;
+       background:var(--bg);color:var(--fg);padding:18px;font-size:14px}
+  h2{font-size:16px;margin-bottom:4px}
+  .sub{color:var(--mut);font-size:12px;margin-bottom:14px}
+  .card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:18px;margin-bottom:14px}
+  .card h3{font-size:14px;margin-bottom:4px;display:flex;align-items:center;gap:8px}
+  .card .desc{color:var(--mut);font-size:12px;margin-bottom:14px}
+  .row{display:flex;align-items:center;gap:10px;margin-bottom:14px;flex-wrap:wrap}
+  label{font-weight:600;min-width:92px}
+  input[type=text],input[type=number],input[type=time],select{
+    background:var(--card2);border:1px solid var(--bd);border-radius:8px;padding:9px 11px;
+    color:var(--fg);font-size:14px;font-family:inherit;outline:none}
+  input:focus,select:focus{border-color:var(--accent)}
+  input[type=number]{width:90px}
+  .hint{color:var(--mut);font-size:12px;margin-top:4px;flex-basis:100%}
+  .hint code{background:var(--card2);border:1px solid var(--bd);border-radius:4px;padding:1px 5px;font-size:12px}
+  button{background:var(--accent);color:#fff;border:none;border-radius:8px;padding:9px 16px;
+         cursor:pointer;font-size:14px;transition:.15s}
+  button.ghost{background:var(--card2);color:var(--fg);border:1px solid var(--bd)}
+  button.ghost:hover{border-color:var(--accent);color:var(--accent)}
+  button:active{transform:translateY(1px)}
+  button:disabled{opacity:.4;cursor:not-allowed}
+  /* switch */
+  .switch{display:inline-flex;align-items:center;gap:8px;cursor:pointer;user-select:none}
+  .switch .knob{width:42px;height:24px;border-radius:12px;background:var(--bd);position:relative;transition:.2s}
+  .switch .knob::after{content:'';position:absolute;top:2px;left:2px;width:20px;height:20px;border-radius:50%;
+       background:#fff;transition:.2s;box-shadow:0 1px 3px rgba(0,0,0,.2)}
+  .switch.on .knob{background:var(--accent)}
+  .switch.on .knob::after{left:20px}
+  /* role checkboxes */
+  .roles{display:flex;gap:10px;flex-wrap:wrap}
+  .role-chk{display:flex;align-items:center;gap:8px;padding:9px 14px;border:1px solid var(--bd);
+    border-radius:10px;background:var(--card2);cursor:pointer;user-select:none;font-weight:600;transition:.15s}
+  .role-chk:hover{border-color:var(--accent)}
+  .role-chk.on{border-color:var(--accent);background:rgba(91,108,255,.10);color:var(--accent)}
+  .role-chk input{accent-color:var(--accent);width:16px;height:16px}
+  /* time list */
+  .times{display:flex;flex-direction:column;gap:8px;margin-bottom:10px}
+  .time-item{display:flex;align-items:center;gap:8px}
+  .time-item .pill{font-family:ui-monospace,Menlo,Consolas,monospace}
+  .icon-btn{width:30px;height:30px;border:1px solid var(--bd);background:var(--card2);color:var(--mut);
+    border-radius:6px;cursor:pointer;font-size:13px;display:inline-flex;align-items:center;justify-content:center;transition:.15s}
+  .icon-btn.del:hover{border-color:var(--err);color:var(--err)}
+  .pill{display:inline-block;padding:3px 10px;border-radius:10px;font-size:12px;background:var(--card2);
+    border:1px solid var(--bd);color:var(--mut)}
+  .pill.accent{background:rgba(91,108,255,.12);color:var(--accent);border-color:transparent}
+  .preview{background:var(--card2);border:1px dashed var(--bd);border-radius:8px;padding:12px;margin-top:6px;
+    font-size:12px;line-height:1.8;color:var(--mut)}
+  .preview b{color:var(--accent)}
+  .empty{color:var(--mut);font-size:12px;padding:6px 0}
+  .toolbar{display:flex;gap:10px;align-items:center;margin-top:6px;flex-wrap:wrap}
+  .stat{color:var(--mut);font-size:12px}
+  .stat.err{color:var(--err)}
+  .stat.ok{color:var(--ok)}
+  .status-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--mut);margin-right:4px}
+  .status-dot.on{background:var(--ok)}
+  /* toast */
+  .toast{position:fixed;bottom:22px;left:50%;transform:translateX(-50%) translateY(20px);
+    background:#1f2330;color:#fff;padding:10px 18px;border-radius:8px;opacity:0;transition:.25s;pointer-events:none;z-index:200}
+  .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+  .toast.err{background:var(--err)}
+  .hidden{display:none}
+</style>
+</head>
+<body>
+  <h2>群聊日报</h2>
+  <div class="sub">配置日报的定时推送时间、允许发起日报的群成员角色，以及统计周期。所有改动保存后即时生效，无需重启插件。</div>
+
+  <!-- ========== 发起角色 ========== -->
+  <div class="card">
+    <h3>🛡️ 日报发起角色</h3>
+    <div class="desc">设置哪些角色可以在群里发送「日报」指令触发日报总结（可多选，至少选 1 项）。机器人 owner 始终可发起。</div>
+    <div class="roles" id="roles"></div>
+    <div class="hint" style="margin-top:10px">角色与 QQ 群成员身份字段 <code>member_role</code> 关联：群主 → owner，管理员 → admin，其余 → member。</div>
+  </div>
+
+  <!-- ========== 定时推送 ========== -->
+  <div class="card">
+    <h3>⏰ 定时推送</h3>
+    <div class="desc">开启后，将在你设置的时间点自动向当前周期内有消息的群推送日报（精确到时:分）。</div>
+    <div class="row">
+      <label>定时推送</label>
+      <div class="switch" id="sw-push" onclick="togglePush()"><span class="knob"></span><span id="sw-push-text">关闭</span></div>
+      <span class="stat"><span class="status-dot" id="sched-dot"></span><span id="sched-text">调度器状态未知</span></span>
+    </div>
+    <div id="push-cfg">
+      <label style="display:block;margin-bottom:8px">推送时间点</label>
+      <div class="times" id="times"></div>
+      <div class="row" style="margin-bottom:6px">
+        <input type="time" id="new-time" step="60" value="09:00">
+        <button class="ghost" onclick="addTime()">+ 添加时间点</button>
+      </div>
+      <div class="preview" id="preview"></div>
+    </div>
+  </div>
+
+  <!-- ========== 统计周期 ========== -->
+  <div class="card">
+    <h3>📊 统计周期</h3>
+    <div class="desc">日报统计的周期起点（整点）。例如设为 4 表示统计 04:00 ~ 次日 04:00 的消息。</div>
+    <div class="row">
+      <label>周期起点</label>
+      <input type="number" id="cycle-hour" min="0" max="23" value="4">
+      <span class="stat">点 (0–23)</span>
+      <div class="hint" id="cycle-preview"></div>
+    </div>
+  </div>
+
+  <!-- ========== 保存 ========== -->
+  <div class="card">
+    <div class="toolbar">
+      <button id="btn-save" onclick="confirmSave()">保存配置</button>
+      <button class="ghost" onclick="loadState()">↻ 重新加载</button>
+      <span id="save-stat" class="stat"></span>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+<script>
+// ===== token + API 基址 =====
+const qs = new URLSearchParams(location.search);
+const TOKEN = qs.get('token') || '';
+const _bm = location.pathname.match(/^(.*)\/api\/web-pages\//);
+const API = (_bm ? _bm[1] : '') + '/api/ext/group_daily_report';
+
+const TIME_RE = /^([01]?\d|2[0-3]):([0-5]\d)$/;
+let ROLES = [];                 // [{key,label}]
+let STATE = {
+  push_enabled:false, push_times:[], allowed_roles:['owner','admin','member'], cycle_start_hour:4
+};
+
+function $(id){ return document.getElementById(id); }
+function esc(s){ return (s==null?'':String(s)).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function toast(m, err){ const t=$('toast'); t.textContent=m; t.className='toast show'+(err?' err':''); setTimeout(()=>t.className='toast',2000); }
+function hdr(){ return {'Content-Type':'application/json','Authorization':'Bearer '+TOKEN}; }
+async function api(path, method, body){
+  const sep = path.includes('?') ? '&' : '?';
+  const r = await fetch(API+path+(method==='GET'?(sep+'token='+TOKEN):''), {
+    method: method||'GET', headers: hdr(), body: body?JSON.stringify(body):undefined });
+  return r.json();
+}
+
+// 同步后台主题色 (iframe 嵌入)
+function applyTheme(){
+  let ps=null;
+  try{ if(window.parent && window.parent!==window) ps=getComputedStyle(window.parent.document.documentElement); }catch(e){ ps=null; }
+  if(!ps) return;
+  const g=n=>ps.getPropertyValue(n).trim();
+  const map={'--bg':['--bg','--background'],'--card':['--bg2','--bg-float','--card'],
+    '--card2':['--bg3','--bg2'],'--fg':['--text','--fg'],
+    '--mut':['--text3','--text2','--muted'],'--bd':['--border','--bd'],
+    '--accent':['--primary','--accent']};
+  const root=document.documentElement.style;
+  for(const k in map){ for(const v of map[k]){ const val=g(v); if(val){ root.setProperty(k,val); break; } } }
+}
+
+// ===== 加载状态 =====
+async function loadState(){
+  const j = await api('/state','GET');
+  if(!j || !j.success){ toast('加载失败', true); return; }
+  ROLES = j.roles || [{key:'owner',label:'群主'},{key:'admin',label:'管理员'},{key:'member',label:'普通群员'}];
+  STATE = Object.assign(STATE, j.config || {});
+  STATE.push_times = (STATE.push_times || []).slice();
+  STATE.allowed_roles = (STATE.allowed_roles || []).slice();
+  renderRoles();
+  renderPush(j.scheduler_running);
+  renderCycle();
+  $('save-stat').textContent='';
+}
+
+// ===== 角色复选框 =====
+function renderRoles(){
+  $('roles').innerHTML = ROLES.map(r=>{
+    const on = STATE.allowed_roles.includes(r.key);
+    return `<label class="role-chk ${on?'on':''}" data-key="${r.key}">
+      <input type="checkbox" ${on?'checked':''} onchange="onRoleToggle('${r.key}', this.checked)">
+      <span>${esc(r.label)}</span></label>`;
+  }).join('');
+}
+function onRoleToggle(key, checked){
+  const set = new Set(STATE.allowed_roles);
+  if(checked) set.add(key); else set.delete(key);
+  STATE.allowed_roles = ROLES.map(r=>r.key).filter(k=>set.has(k));
+  renderRoles();
+}
+
+// ===== 定时推送 =====
+function togglePush(){
+  STATE.push_enabled = !STATE.push_enabled;
+  renderPush();
+}
+function renderPush(schedRunning){
+  $('sw-push').classList.toggle('on', !!STATE.push_enabled);
+  $('sw-push-text').textContent = STATE.push_enabled ? '开启' : '关闭';
+  $('push-cfg').classList.toggle('hidden', !STATE.push_enabled);
+  if(schedRunning!==undefined){
+    $('sched-dot').classList.toggle('on', !!schedRunning);
+    $('sched-text').textContent = schedRunning ? '后台调度器运行中' : '后台调度器未运行';
+  }
+  renderTimes();
+}
+function renderTimes(){
+  const list = (STATE.push_times || []).slice().sort();
+  if(!list.length){
+    $('times').innerHTML = '<div class="empty">尚未添加推送时间点。开启后若无时间点则不会推送。</div>';
+  } else {
+    $('times').innerHTML = list.map(t=>`<div class="time-item">
+      <span class="pill accent">${esc(t)}</span>
+      <button class="icon-btn del" title="删除" onclick="removeTime('${esc(t)}')">✕</button>
+    </div>`).join('');
+  }
+  renderPreview();
+}
+function addTime(){
+  const v = ($('new-time').value || '').trim();
+  if(!TIME_RE.test(v)){ toast('时间格式无效，应为 HH:MM（24 小时制）', true); return; }
+  // 规范化为零填充 HH:MM
+  const [h,m] = v.split(':');
+  const norm = String(h).padStart(2,'0')+':'+m;
+  if(STATE.push_times.includes(norm)){ toast('该时间点已存在'); return; }
+  STATE.push_times.push(norm);
+  STATE.push_times = Array.from(new Set(STATE.push_times)).sort();
+  renderTimes();
+}
+function removeTime(t){
+  STATE.push_times = STATE.push_times.filter(x=>x!==t);
+  renderTimes();
+}
+function renderPreview(){
+  const list = (STATE.push_times || []).slice().sort();
+  if(!STATE.push_enabled){
+    $('preview').innerHTML = '定时推送当前 <b>关闭</b>，不会自动推送日报。';
+  } else if(!list.length){
+    $('preview').innerHTML = '已开启定时推送，但<b>未设置任何时间点</b>，不会推送。请添加至少一个时间点。';
+  } else {
+    $('preview').innerHTML = '每天将在以下时间点自动推送日报：<b>'+list.join('</b>、<b>')+'</b>（共 '+list.length+' 个时间点）。';
+  }
+}
+
+// ===== 统计周期 =====
+function renderCycle(){
+  $('cycle-hour').value = STATE.cycle_start_hour!=null ? STATE.cycle_start_hour : 4;
+  updateCyclePreview();
+}
+function updateCyclePreview(){
+  const h = parseInt($('cycle-hour').value, 10);
+  if(Number.isInteger(h) && h>=0 && h<=23){
+    const hh = String(h).padStart(2,'0');
+    $('cycle-preview').innerHTML = '统计周期：<code>'+hh+':00</code> ~ 次日 <code>'+hh+':00</code>';
+  } else {
+    $('cycle-preview').innerHTML = '<span style="color:var(--err)">周期起点必须是 0–23 的整数</span>';
+  }
+}
+$('cycle-hour').addEventListener('input', updateCyclePreview);
+$('new-time').addEventListener('keydown', e=>{ if(e.key==='Enter'){ e.preventDefault(); addTime(); } });
+
+// ===== 校验 + 保存 =====
+function validate(){
+  if(!STATE.allowed_roles.length) return '请至少选择一个可发起日报的角色。';
+  const h = parseInt($('cycle-hour').value, 10);
+  if(!Number.isInteger(h) || h<0 || h>23) return '统计周期起点必须是 0–23 的整数。';
+  for(const t of (STATE.push_times||[])){
+    if(!TIME_RE.test(t)) return '存在非法时间点：'+t;
+  }
+  if(STATE.push_enabled && !(STATE.push_times||[]).length){
+    return '已开启定时推送，请至少添加一个推送时间点（或关闭定时推送）。';
+  }
+  return null;
+}
+
+function confirmSave(){
+  const err = validate();
+  if(err){ $('save-stat').className='stat err'; $('save-stat').textContent=err; toast(err, true); return; }
+  const roleLabels = ROLES.filter(r=>STATE.allowed_roles.includes(r.key)).map(r=>r.label).join('、');
+  const times = (STATE.push_times||[]).slice().sort();
+  const lines = [
+    '请确认以下配置：',
+    '• 允许发起角色：'+roleLabels,
+    '• 定时推送：'+(STATE.push_enabled?('开启（'+ (times.length?times.join('、'):'无时间点') +'）'):'关闭'),
+    '• 统计周期起点：'+String(parseInt($('cycle-hour').value,10)).padStart(2,'0')+':00',
+  ];
+  if(!confirm(lines.join('\n'))) return;
+  doSave();
+}
+
+async function doSave(){
+  const btn=$('btn-save'); btn.disabled=true;
+  const payload = {
+    push_enabled: !!STATE.push_enabled,
+    push_times: (STATE.push_times||[]).slice().sort(),
+    allowed_roles: STATE.allowed_roles.slice(),
+    cycle_start_hour: parseInt($('cycle-hour').value, 10),
+  };
+  try{
+    const j = await api('/config','POST',payload);
+    if(j && j.success){
+      STATE = Object.assign(STATE, j.config||{});
+      STATE.push_times = (STATE.push_times||[]).slice();
+      STATE.allowed_roles = (STATE.allowed_roles||[]).slice();
+      $('save-stat').className='stat ok';
+      $('save-stat').textContent = j.message || '已保存并即时生效';
+      toast('已保存并即时生效');
+      renderRoles(); renderPush(); renderCycle();
+    } else {
+      const msg = (j && j.message) || '保存失败';
+      $('save-stat').className='stat err'; $('save-stat').textContent=msg;
+      toast(msg, true);
+    }
+  }catch(e){
+    $('save-stat').className='stat err'; $('save-stat').textContent='网络错误：'+e;
+    toast('网络错误', true);
+  }finally{ btn.disabled=false; }
+}
+
+// 初始化
+applyTheme();
+loadState();
+</script>
+</body>
+</html>

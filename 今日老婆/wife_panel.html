@@ -94,9 +94,15 @@
 
     <div class="row">
       <label>冷却时间</label>
-      <input type="number" id="cfg-cooldown" value="24" min="1" max="720" step="1">
+      <input type="number" id="cfg-cooldown" value="24" min="0" max="8760" step="1">
       <span style="color:var(--mut);font-size:13px">小时</span>
-      <div class="hint">每人每群每日抽一次, 设 0 则无冷却</div>
+      <div class="hint"><b>全局公用冷却</b>: 同一群所有人共用一个计时器。首人抽取后开启窗口, 窗口内每人锁定各自老婆; 到期后全员重置。设 0 则无冷却(每次都重抽)</div>
+    </div>
+
+    <div class="row">
+      <label>已抽提示</label>
+      <input type="text" id="cfg-already-drawn" placeholder="这是你今天已抽取的老婆，{remaining}后可再抽取哦~">
+      <div class="hint">冷却期内重复触发时显示, 会连同当天抽到的老婆一起返回。支持下方系统变量</div>
     </div>
 
     <div class="row">
@@ -171,6 +177,18 @@
       <code>&lt;@openid&gt;</code> — @ 群成员<br>
       <code>[文字](mqqapi://aio/inlinecmd?command=指令)</code> — 蓝字按钮
     </div>
+
+    <div class="md-ref">
+      <b>系统变量 (可用于自定义文本/已抽提示/fallback 文案):</b><br>
+      <code>{user_id}</code> 调用者 openid ·
+      <code>{wife_id}</code> 老婆 openid ·
+      <code>{username}</code> 调用者昵称<br>
+      <code>{user_at}</code> @调用者 ·
+      <code>{wife_at}</code> @老婆 ·
+      <code>{cooldown_hours}</code> 冷却小时数 ·
+      <code>{remaining}</code> 距下次可抽的剩余时间<br>
+      <span style="color:var(--mut)">未知占位符会原样保留, 不会报错。</span>
+    </div>
   </div>
 
   <!-- ========== 冷却管理 ========== -->
@@ -192,7 +210,7 @@ const TOKEN = qs.get('token') || '';
 const _bm = location.pathname.match(/^(.*)\/api\/web-pages\//);
 const API = (_bm ? _bm[1] : '') + '/api/ext/todaywife';
 
-let CONFIG = { custom_text:'', cooldown_hours:24, exclude_self:true, buttons:[],
+let CONFIG = { custom_text:'', already_drawn_text:'', cooldown_hours:24, exclude_self:true, buttons:[],
                fallback_no_pool:'', fallback_only_self:'' };
 let BUTTONS = [];
 
@@ -234,7 +252,8 @@ async function loadConfig(){
 
 function renderConfig(){
   $('cfg-custom-text').value = CONFIG.custom_text || '';
-  $('cfg-cooldown').value = CONFIG.cooldown_hours || 24;
+  $('cfg-already-drawn').value = CONFIG.already_drawn_text || '';
+  $('cfg-cooldown').value = (CONFIG.cooldown_hours != null ? CONFIG.cooldown_hours : 24);
   $('cfg-fallback-nopool').value = CONFIG.fallback_no_pool || '';
   $('cfg-fallback-onlyself').value = CONFIG.fallback_only_self || '';
 
@@ -250,9 +269,11 @@ function toggleExclude(){
 
 // ===== 保存配置 =====
 async function saveConfig(){
+  const rawCd = parseInt($('cfg-cooldown').value, 10);
   const payload = {
     custom_text: $('cfg-custom-text').value,
-    cooldown_hours: parseInt($('cfg-cooldown').value, 10) || 24,
+    already_drawn_text: $('cfg-already-drawn').value,
+    cooldown_hours: (isNaN(rawCd) ? 24 : rawCd),
     exclude_self: CONFIG.exclude_self,
     fallback_no_pool: $('cfg-fallback-nopool').value,
     fallback_only_self: $('cfg-fallback-onlyself').value,

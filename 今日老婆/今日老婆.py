@@ -1,6 +1,18 @@
-"""今日老婆插件 — 从群成员中随机抽取一位作为今日老婆"""
+"""今日老婆插件 — 从群成员中随机抽取一位作为今日老婆
+
+本版本特性:
+- 全局共享冷却窗口: 同一群所有用户共用一个计时器 (window_start), 窗口到期后
+  下一次成功抽取会自动开启新窗口并清空全员记录 (全员重置)。
+- 每用户当日记录: 窗口内每位用户锁定各自抽到的老婆; 冷却内重复触发直接
+  返回当天已抽的老婆 + 自定义提示文案 (支持剩余时间)。
+- 系统变量替换: 配置文本支持 {user_id}/{wife_id}/{username}/{cooldown_hours}/
+  {remaining}/{user_at}/{wife_at} 等占位符, 未知占位符原样保留、替换失败不报错。
+- 候选池来源框架 data.db 的 groups_users (发言/调用过 bot 的用户), 自动排除机器人自身。
+"""
 
 import os
+import re
+import time
 import json
 import random
 import asyncio
@@ -14,8 +26,8 @@ from core.base.logger import get_logger, PLUGIN, report_error
 __plugin_meta__ = {
     'name': '今日老婆',
     'author': 'Astudlox',
-    'description': '从群成员中随机抽取今日老婆, 支持自定义文本、按钮和 Web 管理',
-    'version': '1.0.0',
+    'description': '从群成员中随机抽取今日老婆, 支持系统变量、全局冷却、自定义文本/按钮和 Web 管理',
+    'version': '1.1.0',
     'license': 'MIT',
 }
 
@@ -25,16 +37,53 @@ ctx = _ctx_mod.ctx
 # ─── 常量 ───
 _PAGE_KEY = 'today-wife'
 _API = '/api/ext/todaywife'
+_STATE_FILE = '今日老婆_state.json'
 _ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>'
 
 DEFAULT_CONFIG = {
     'custom_text': '今天你的老婆是',
+    'already_drawn_text': '这是你今天已抽取的老婆，{remaining}后可再抽取哦~',
     'cooldown_hours': 24,
     'exclude_self': True,
     'buttons': [],
     'fallback_no_pool': '群里还没有其他人被选为老婆的资格呢~',
     'fallback_only_self': '这个群里只有你一个人，老婆只能是你自己了~',
 }
+
+# 支持的系统变量 (用于 Web 面板说明与变量替换)
+SUPPORTED_VARS = ('user_id', 'wife_id', 'username', 'cooldown_hours', 'remaining', 'user_at', 'wife_at')
+
+
+# ─── 配置校验 ───
+def validate_config(data):
+    """校验 Web 面板提交的配置, 非法时抛出带中文提示的 ValueError。"""
+    if not isinstance(data, dict):
+        raise ValueError('配置格式不正确')
+    if 'cooldown_hours' in data:
+        try:
+            h = int(data['cooldown_hours'])
+        except (ValueError, TypeError):
+            raise ValueError('冷却时间必须为整数小时')
+        if h < 0 or h > 8760:
+            raise ValueError('冷却时间需在 0~8760 小时之间')
+    for k in ('custom_text', 'already_drawn_text', 'fallback_no_pool', 'fallback_only_self'):
+        if k in data and not isinstance(data[k], str):
+            raise ValueError(f'{k} 必须为文本')
+    if 'exclude_self' in data and not isinstance(data['exclude_self'], bool):
+        raise ValueError('排除自己必须为布尔值')
+    if 'buttons' in data and not isinstance(data['buttons'], list):
+        raise ValueError('按钮配置必须为数组')
+
+
+def _normalize_config(data):
+    """归一化配置类型 (如 cooldown_hours 转 int)。"""
+    out = dict(data)
+    if 'cooldown_hours' in out:
+        try:
+            out['cooldown_hours'] = int(out['cooldown_hours'])
+        except (ValueError, TypeError):
+            out['cooldown_hours'] = DEFAULT_CONFIG['cooldown_hours']
+    return out
 
 
 # ─── 配置热重载 ───
@@ -66,17 +115,20 @@ class ConfigStore:
         merged = dict(DEFAULT_CONFIG)
         merged.update(cfg_data)
         async with self._lock:
-            self._cfg = merged
+            self._cfg = _normalize_config(merged)
             self._mtime = mt
 
     def get(self):
         return dict(self._cfg)
 
     async def save(self, data):
+        # 先校验, 非法直接抛出 (由 API 捕获返回友好提示)
+        validate_config(data)
         async with self._lock:
             # 合入默认值防止缺项
             merged = dict(DEFAULT_CONFIG)
             merged.update(data)
+            merged = _normalize_config(merged)
             await ctx.save_config_async(merged, '今日老婆.yaml')
             self._cfg = merged
             try:
@@ -88,53 +140,174 @@ class ConfigStore:
 store = ConfigStore()
 
 
-# ─── 每日冷却 ───
-class CooldownStore:
-    """Per-user per-group 冷却, 存储在 cooldown.json (ISO 时间戳)"""
+# ─── 全局冷却窗口 + 每用户当日抽取记录 ───
+class StateStore:
+    """全局共享冷却窗口 + 每用户当日抽取记录。
+
+    数据结构 (持久化到 今日老婆_state.json)::
+
+        {group_id: {"window_start": iso_str, "picks": {user_id: wife_id}}}
+
+    - 同一群内所有用户共用一个 window_start 计时器 (全局公用冷却)。
+    - 窗口内每位用户记录各自抽到的老婆 (picks)。
+    - 窗口到期后, 下一次成功抽取会开启新窗口并清空 picks -> 全员重置。
+    - 内存写穿: 读全部走内存, 仅写操作落盘, 高并发下无重复 DB 访问。
+    """
 
     def __init__(self):
         self._path = ''
-        self._data = {}  # {group_id: {user_id: iso_timestamp}}
+        self._data = {}
+        self._save_lock = asyncio.Lock()
+        self._glocks = {}  # {group_id: asyncio.Lock} 保证同群读改写串行
 
     async def init(self):
-        self._path = ctx.get_data_path('cooldown.json')
-        if ctx.data_exists('cooldown.json'):
-            content = await ctx.read_data_async('cooldown.json')
+        self._path = ctx.get_data_path(_STATE_FILE)
+        self._data = {}
+        if ctx.data_exists(_STATE_FILE):
             try:
-                self._data = json.loads(content)
+                content = await ctx.read_data_async(_STATE_FILE)
+                self._data = json.loads(content) if content else {}
             except Exception:
                 self._data = {}
+        if not isinstance(self._data, dict):
+            self._data = {}
 
-    def check(self, user_id, group_id, cooldown_hours=24):
-        """返回 True 表示仍在冷却期内"""
-        raw = self._data.get(group_id, {}).get(user_id)
-        if not raw:
-            return False
+    def glock(self, group_id):
+        lk = self._glocks.get(group_id)
+        if lk is None:
+            lk = self._glocks[group_id] = asyncio.Lock()
+        return lk
+
+    def _group(self, group_id):
+        g = self._data.get(group_id)
+        return g if isinstance(g, dict) else None
+
+    def _window_start(self, group_id):
+        g = self._group(group_id)
+        if not g or not g.get('window_start'):
+            return None
         try:
-            last = datetime.fromisoformat(raw)
-        except ValueError:
+            return datetime.fromisoformat(g['window_start'])
+        except (ValueError, TypeError):
+            return None
+
+    def is_active(self, group_id, hours):
+        """窗口是否仍在冷却期内 (hours<=0 视为无冷却)。"""
+        if hours <= 0:
             return False
-        return datetime.now() - last < timedelta(hours=max(1, int(cooldown_hours or 24)))
+        start = self._window_start(group_id)
+        if start is None:
+            return False
+        return datetime.now() < start + timedelta(hours=hours)
 
-    async def mark(self, user_id, group_id):
-        if group_id not in self._data:
-            self._data[group_id] = {}
-        self._data[group_id][user_id] = datetime.now().isoformat(timespec='seconds')
-        await ctx.save_data_async('cooldown.json', json.dumps(self._data, ensure_ascii=False))
+    def remaining(self, group_id, hours):
+        """距下次可抽取的剩余 timedelta (>=0)。"""
+        if hours <= 0:
+            return timedelta(0)
+        start = self._window_start(group_id)
+        if start is None:
+            return timedelta(0)
+        rem = start + timedelta(hours=hours) - datetime.now()
+        return rem if rem.total_seconds() > 0 else timedelta(0)
 
-    async def reset(self):
-        self._data = {}
-        await ctx.save_data_async('cooldown.json', '{}')
+    def get_pick(self, group_id, user_id):
+        g = self._group(group_id)
+        if not g:
+            return None
+        picks = g.get('picks')
+        return picks.get(user_id) if isinstance(picks, dict) else None
+
+    def start_window(self, group_id):
+        """开启新窗口 (清空全员 picks); 仅改内存, 由 record_pick 落盘。"""
+        self._data[group_id] = {
+            'window_start': datetime.now().isoformat(timespec='seconds'),
+            'picks': {},
+        }
+
+    async def record_pick(self, group_id, user_id, wife_id):
+        g = self._group(group_id)
+        if not g:
+            self.start_window(group_id)
+            g = self._data[group_id]
+        if not isinstance(g.get('picks'), dict):
+            g['picks'] = {}
+        g['picks'][user_id] = wife_id
+        await self._persist()
 
     async def reset_group(self, group_id):
         self._data.pop(group_id, None)
-        await ctx.save_data_async('cooldown.json', json.dumps(self._data, ensure_ascii=False))
+        await self._persist()
+
+    async def reset_all(self):
+        self._data = {}
+        await self._persist()
+
+    async def _persist(self):
+        async with self._save_lock:
+            try:
+                await ctx.save_data_async(_STATE_FILE, json.dumps(self._data, ensure_ascii=False))
+            except Exception as e:
+                log.error(f'[今日老婆]状态持久化失败: {e}')
 
 
-cooldown = CooldownStore()
+state = StateStore()
 
 
-# ─── 群成员查询 ───
+# ─── 系统变量替换 ───
+_VAR_RE = re.compile(r'\{(\w+)\}')
+
+
+def _fmt_remaining(td):
+    """把 timedelta 格式化为 '23小时59分钟' 形式。"""
+    total = int(td.total_seconds()) if td else 0
+    if total <= 0:
+        return '0分钟'
+    h, rem = divmod(total, 3600)
+    m = rem // 60
+    parts = []
+    if h:
+        parts.append(f'{h}小时')
+    if m or not h:
+        parts.append(f'{m}分钟')
+    return ''.join(parts)
+
+
+def render_vars(text, variables):
+    """替换 text 中的 {var} 占位符。
+
+    - 仅替换 variables 中存在的键, 未知占位符原样保留。
+    - 任何异常都吞掉并返回原文, 保证不会因变量替换导致主流程失败。
+    """
+    if not text or '{' not in text:
+        return text or ''
+    try:
+        return _VAR_RE.sub(lambda m: str(variables[m.group(1)]) if m.group(1) in variables else m.group(0), text)
+    except Exception:
+        return text
+
+
+def _build_vars(event, wife_id, hours, remaining):
+    return {
+        'user_id': getattr(event, 'user_id', '') or '',
+        'wife_id': wife_id or '',
+        'username': getattr(event, 'username', '') or '',
+        'cooldown_hours': hours,
+        'remaining': _fmt_remaining(remaining),
+        'user_at': f'<@{getattr(event, "user_id", "")}>',
+        'wife_at': f'<@{wife_id}>' if wife_id else '',
+    }
+
+
+def _render_cfg_text(config, key, event, wife_id, hours, remaining):
+    raw = config.get(key, DEFAULT_CONFIG.get(key, ''))
+    return render_vars(raw, _build_vars(event, wife_id, hours, remaining))
+
+
+# ─── 群成员查询 (带 TTL 缓存) ───
+_MEMBERS_CACHE = {}   # {(appid, group_id): (expire_monotonic, [uids])}
+_MEMBERS_TTL = 30.0   # 秒; 设为 <=0 可关闭缓存 (测试用)
+
+
 def _get_group_members(appid, group_id):
     """从框架 data.db 获取群成员 user_id 列表 (发言/调用过 bot 的用户)
 
@@ -168,83 +341,127 @@ def _get_group_members(appid, group_id):
     return user_ids
 
 
-# ─── 主 handler ───
-@handler(r'^今日老婆$', name='今日老婆', desc='从群成员中随机抽取今日老婆',
-         group_only=True)
-async def today_wife(event, match):
-    await store.maybe_reload()
-    config = store.get()
-    hours = int(config.get('cooldown_hours', 24) or 24)
+def _get_group_members_cached(appid, group_id):
+    """带短 TTL 缓存的群成员查询, 降低高并发下对 data.db 的重复访问。"""
+    if _MEMBERS_TTL <= 0:
+        return _get_group_members(appid, group_id)
+    key = (appid, group_id)
+    now = time.monotonic()
+    hit = _MEMBERS_CACHE.get(key)
+    if hit and now < hit[0]:
+        return list(hit[1])
+    uids = _get_group_members(appid, group_id)
+    _MEMBERS_CACHE[key] = (now + _MEMBERS_TTL, uids)
+    return list(uids)
 
-    if cooldown.check(event.user_id, event.group_id, hours):
-        await event.reply(f'你已经抽过今日老婆了，{hours}小时后再来吧~', msg_type=0)
-        return
 
-    # 候选池: 发言/调用过 bot 的群成员 (已排除机器人自身与空 id)
-    members = await asyncio.to_thread(_get_group_members, event.appid, event.group_id)
-    members = [uid for uid in members if uid]
-
-    # 排除调用者 (若配置)
-    exclude_self = config.get('exclude_self', True)
-    candidates = [uid for uid in members if uid != event.user_id] if exclude_self else members
-
-    # 池为空: 区分"群里没记录到其他人"与"只有调用者自己"
-    if not candidates:
-        if exclude_self and event.user_id in members:
-            msg = config.get('fallback_only_self', DEFAULT_CONFIG['fallback_only_self'])
-        else:
-            msg = config.get('fallback_no_pool', DEFAULT_CONFIG['fallback_no_pool'])
-        await event.reply(msg, msg_type=0)
-        return
-
-    # 随机抽取
-    wife_id = random.choice(candidates)
-
-    # 构造头像 URL
+# ─── 消息构造 ───
+def _build_md(event, wife_id, text):
     avatar_me = f'https://q.qlogo.cn/qqapp/{event.appid}/{event.user_id}/640'
     avatar_wife = f'https://q.qlogo.cn/qqapp/{event.appid}/{wife_id}/640'
-
-    # 构造 Markdown 消息
-    custom_text = config.get('custom_text', '今天你的老婆是')
-
-    md_content = (
+    return (
         f'![你 #50px #50px]({avatar_me})\n'
         f'<@{event.user_id}>\n\n'
-        f'{custom_text}\n\n'
+        f'{text}\n\n'
         f'![老婆 #50px #50px]({avatar_wife})\n'
         f'<@{wife_id}>'
     )
 
-    # 消息按钮
-    buttons = config.get('buttons', [])
 
-    await event.reply(md_content, msg_type=2,
-                      buttons=buttons if buttons else None)
+def _cfg_hours(config):
+    try:
+        h = int(config.get('cooldown_hours', 24))
+    except (ValueError, TypeError):
+        h = 24
+    return max(0, h)
 
-    # 记录冷却
-    await cooldown.mark(event.user_id, event.group_id)
+
+def _buttons(config):
+    btns = config.get('buttons') or []
+    return btns if btns else None
+
+
+# ─── 主 handler ───
+@handler(r'^今日老婆$', name='今日老婆', desc='从群成员中随机抽取今日老婆',
+         group_only=True)
+async def today_wife(event, match):
+    try:
+        await store.maybe_reload()
+        config = store.get()
+        hours = _cfg_hours(config)
+        gid = event.group_id
+        uid = event.user_id
+
+        async with state.glock(gid):
+            # 1) 冷却生效且本人已抽 -> 直接返回当天老婆 + 自定义提示 (含剩余时间)
+            if hours > 0 and state.is_active(gid, hours):
+                existing = state.get_pick(gid, uid)
+                if existing:
+                    rem = state.remaining(gid, hours)
+                    text = _render_cfg_text(config, 'already_drawn_text', event, existing, hours, rem)
+                    await event.reply(_build_md(event, existing, text), msg_type=2,
+                                      buttons=_buttons(config))
+                    return
+
+            # 2) 抽新老婆 — 候选池: 发言/调用过 bot 的群成员 (已排除机器人与空 id)
+            members = await asyncio.to_thread(_get_group_members_cached, event.appid, gid)
+            members = [u for u in members if u]
+            exclude_self = bool(config.get('exclude_self', True))
+            candidates = [u for u in members if u != uid] if exclude_self else list(members)
+
+            # 池为空: 区分"群里没记录到其他人"与"只有调用者自己"
+            if not candidates:
+                if exclude_self and uid in members:
+                    msg = config.get('fallback_only_self', DEFAULT_CONFIG['fallback_only_self'])
+                else:
+                    msg = config.get('fallback_no_pool', DEFAULT_CONFIG['fallback_no_pool'])
+                await event.reply(render_vars(msg, _build_vars(event, '', hours, timedelta(0))), msg_type=0)
+                return
+
+            wife_id = random.choice(candidates)
+
+            # 记录抽取: 窗口过期则开启新窗口 (全员重置), 然后落盘本次记录
+            if hours > 0:
+                if not state.is_active(gid, hours):
+                    state.start_window(gid)
+                await state.record_pick(gid, uid, wife_id)
+
+            text = _render_cfg_text(config, 'custom_text', event, wife_id, hours,
+                                    state.remaining(gid, hours))
+            await event.reply(_build_md(event, wife_id, text), msg_type=2,
+                              buttons=_buttons(config))
+    except Exception as e:
+        log.error(f'[今日老婆]处理失败: {e}')
+        try:
+            report_error(e, '今日老婆抽取失败')
+        except Exception:
+            pass
+        try:
+            await event.reply('今日老婆暂时不可用，请稍后再试~', msg_type=0)
+        except Exception:
+            pass
 
 
 # ─── 管理命令 ───
-@handler(r'^老婆重置$', name='老婆重置', desc='重置今日老婆冷却',
+@handler(r'^老婆重置$', name='老婆重置', desc='重置本群今日老婆 (全员可重新抽取)',
          owner_only=True, group_only=True)
 async def reset_cooldown_cmd(event, match):
-    await cooldown.reset_group(event.group_id)
-    await event.reply('✅ 本群今日老婆冷却已重置', msg_type=0)
+    await state.reset_group(event.group_id)
+    await event.reply('✅ 本群今日老婆已重置，所有人可重新抽取', msg_type=0)
 
 
-@handler(r'^老婆全局重置$', name='老婆全局重置', desc='重置所有群冷却',
+@handler(r'^老婆全局重置$', name='老婆全局重置', desc='重置所有群今日老婆',
          owner_only=True)
 async def reset_all_cooldown(event, match):
-    await cooldown.reset()
-    await event.reply('✅ 所有群今日老婆冷却已重置', msg_type=0)
+    await state.reset_all()
+    await event.reply('✅ 所有群今日老婆已重置', msg_type=0)
 
 
 # ─── 生命周期 ───
 @on_load
 async def init():
     await store.init()
-    await cooldown.init()
+    await state.init()
 
     html_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'wife_panel.html')
     register_page(
@@ -269,41 +486,43 @@ def cleanup():
 async def api_get_config(request):
     await store.maybe_reload()
     from aiohttp import web
-    return web.json_response({'ok': True, 'data': store.get()})
+    return web.json_response({'ok': True, 'data': store.get(), 'vars': list(SUPPORTED_VARS)})
 
 
 @register_route('POST', f'{_API}/config', auth=True)
 async def api_save_config(request):
+    from aiohttp import web
     try:
         body = await request.json()
         await store.save(body)
-        from aiohttp import web
         return web.json_response({'ok': True})
-    except Exception as e:
-        from aiohttp import web
+    except ValueError as e:
         return web.json_response({'ok': False, 'message': str(e)})
+    except Exception as e:
+        log.error(f'[今日老婆]保存配置失败: {e}')
+        return web.json_response({'ok': False, 'message': '保存失败，请稍后再试'})
 
 
 @register_route('POST', f'{_API}/reset_cooldown', auth=True)
 async def api_reset_cooldown(request):
+    from aiohttp import web
     try:
-        await cooldown.reset()
-        from aiohttp import web
+        await state.reset_all()
         return web.json_response({'ok': True})
     except Exception as e:
-        from aiohttp import web
-        return web.json_response({'ok': False, 'message': str(e)})
+        log.error(f'[今日老婆]全局重置失败: {e}')
+        return web.json_response({'ok': False, 'message': '重置失败，请稍后再试'})
 
 
 @register_route('POST', f'{_API}/reset_group_cooldown', auth=True)
 async def api_reset_group_cooldown(request):
+    from aiohttp import web
     try:
         body = await request.json()
         group_id = body.get('group_id', '')
         if group_id:
-            await cooldown.reset_group(group_id)
-        from aiohttp import web
+            await state.reset_group(group_id)
         return web.json_response({'ok': True})
     except Exception as e:
-        from aiohttp import web
-        return web.json_response({'ok': False, 'message': str(e)})
+        log.error(f'[今日老婆]单群重置失败: {e}')
+        return web.json_response({'ok': False, 'message': '重置失败，请稍后再试'})

@@ -297,10 +297,11 @@ const BTN_TYPES = [
   {value:1, label:'回调按钮'},
   {value:2, label:'输入指令'},
 ];
+// 与共享按钮组件 STYLE_LABELS 保持一致 (蓝框蓝字 / 黑框黑字 等可读描述)
 const BTN_STYLES = [
-  {value:0, label:'灰框'},
+  {value:0, label:'灰框灰字'},
   {value:1, label:'蓝框蓝字'},
-  {value:2, label:'黑框'},
+  {value:2, label:'黑框黑字'},
   {value:3, label:'黑框红字'},
   {value:4, label:'蓝底白字'},
 ];
@@ -329,6 +330,10 @@ function renderBtnEditor(){
           <button class="icon-btn del" title="删除" onclick="delBtn(${ri},${bi})">✕</button>
         </div>
       </div>
+      ${btn.type===1?`<div class="btn-item" style="margin-top:-4px">
+        <input type="text" value="${esc(btn.callback_reply||'')}" placeholder="点击回复 (可选, 支持变量如 {user_at})"
+               onchange="updateBtn(${ri},${bi},'callback_reply',this.value)" style="flex:1;min-width:240px">
+      </div>`:''}
     `).join('');
 
     return `<div class="btn-row-card">
@@ -345,6 +350,7 @@ function updateBtn(ri, bi, key, value){
     BUTTONS[ri][bi].link = value;
   }
   BUTTONS[ri][bi][key] = value;
+  if(key==='type') renderBtnEditor();  // 切换为回调按钮时显示「点击回复」输入
 }
 
 function addBtnRow(){

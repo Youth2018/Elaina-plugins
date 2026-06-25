@@ -643,7 +643,27 @@ class TestTodayWife:
         set_group_members('G1', [{'userid': 'U1'}, {'userid': 'U2'}])
         ev = make_event(user_id='U1', group_id='G1')
         run(wife.today_wife(ev, None))
-        assert ev.reply.last[1].get('buttons') == btns
+        # 共享组件会归一化按钮 (补默认样式 style=1), 与「关键词回复」逻辑/样式统一
+        assert ev.reply.last[1].get('buttons') == [[{'text': '再来一次', 'type': 2, 'data': '今日老婆', 'style': 1}]]
+
+    def test_callback_button_strips_reply_when_sent(self):
+        # type=1 回调按钮的 callback_reply 是插件级字段, 下发给框架时必须剥离
+        btns = [[{'text': '点我', 'type': 1, 'data': 'cb_wife', 'callback_reply': '你点击了~'}]]
+        run(wife.store.save({'buttons': btns}))
+        set_group_members('G1', [{'userid': 'U1'}, {'userid': 'U2'}])
+        ev = make_event(user_id='U1', group_id='G1')
+        run(wife.today_wife(ev, None))
+        sent = ev.reply.last[1].get('buttons')
+        assert sent == [[{'text': '点我', 'type': 1, 'data': 'cb_wife', 'style': 1}]]
+        assert 'callback_reply' not in sent[0][0]
+
+    def test_callback_provider_resolves_reply(self):
+        # 注册的回调提供者应能根据 data 命中按钮并返回渲染后的 callback_reply
+        btns = [[{'text': '点我', 'type': 1, 'data': 'cb_wife', 'callback_reply': '你好 {user_at}'}]]
+        run(wife.store.save({'buttons': btns}))
+        ev = make_event(user_id='U9', group_id='G1')
+        assert wife._wife_callback_provider(ev, 'cb_wife') == '你好 <@U9>'
+        assert wife._wife_callback_provider(ev, 'no_such') is None
 
     def test_error_handling_friendly_message(self):
         set_group_members('G1', [{'userid': 'U1'}, {'userid': 'U2'}])

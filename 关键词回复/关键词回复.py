@@ -22,9 +22,11 @@
 """
 
 import asyncio
+import importlib.util as _ilu
 import json
 import os
 import re
+import sys
 import uuid
 from datetime import datetime
 
@@ -35,6 +37,40 @@ import core.plugin.context as _ctx_mod
 from core.base.logger import get_logger, PLUGIN, report_error
 from core.plugin.decorators import handler, on_load, on_unload
 from core.plugin.web_pages import register_page, register_route, unregister_page
+
+
+# ─── 共享按钮组件 (与「今日老婆」等插件统一按钮逻辑/样式/回调) ───
+# 以固定 sys.modules 名按文件路径加载, 保证各插件拿到同一个模块实例
+# (回调提供者注册表得以跨插件共享); 同时兼容部署目录 (plugins/_shared) 与
+# 仓库/测试目录 (Elaina-plugins/_shared) 两种布局。
+def _load_button_component():
+    name = 'elaina_button_component'
+    mod = sys.modules.get(name)
+    if mod is not None:
+        return mod
+    path = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        '_shared', 'button_component.py',
+    )
+    spec = _ilu.spec_from_file_location(name, path)
+    mod = _ilu.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+btn = _load_button_component()
+
+# 复用共享组件的按钮清洗/校验函数 (保持原私有名, 调用处与测试无需改动)
+_BTN_TYPES = btn.BTN_TYPES
+_BTN_STYLES = btn.BTN_STYLES
+_BTN_MAX_ROWS = btn.BTN_MAX_ROWS
+_BTN_MAX_COLS = btn.BTN_MAX_COLS
+_sanitize_group_ids = btn.sanitize_group_ids
+_sanitize_button = btn.sanitize_button
+_sanitize_buttons = btn.sanitize_buttons
+_buttons_for_send = btn.buttons_for_send
+_validate_buttons = btn.validate_buttons
 
 __plugin_meta__ = {
     'name': '关键词自动回复',
@@ -60,17 +96,8 @@ RULE_FIELDS = (
 _MSG_TYPE_TEXT = 0
 _MSG_TYPE_MARKDOWN = 2
 
-# 按钮: 框架原生 list[list[dict]] (行 x 列), 字段见 build_keyboard
-_BTN_TYPES = (0, 1, 2)          # 0=跳转链接 1=回调 2=输入指令
-_BTN_STYLES = (0, 1, 2, 3, 4)   # 0灰框 1蓝框 2黑框 3黑框红字 4蓝底白字
-_BTN_MAX_ROWS = 5
-_BTN_MAX_COLS = 5
-# callback_reply 为插件级扩展字段: 回调按钮被点击后自动回复的内容
-# (build_keyboard 仅读取已知键, 该字段不会进入下发 payload)
-_BTN_PASS_KEYS = (
-    'text', 'type', 'data', 'link', 'show', 'style',
-    'reply', 'enter', 'limit', 'tips', 'permission', 'role', 'list', 'admin',
-)
+# 按钮规格/清洗/校验已迁移至共享组件 _shared/button_component.py
+# (_BTN_TYPES / _BTN_STYLES / _sanitize_* / _validate_buttons 见文件顶部别名)
 
 DEFAULT_CONFIG = {
     'global_enabled': True,
@@ -161,209 +188,6 @@ _ICON = (
     '<polyline points="9 17 4 12 9 7"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/>'
     '</svg>'
 )
-
-
-# ==================== 群定向 / 按钮 清洗 ====================
-
-_GID_SPLIT = re.compile(r'[,，、;；\s]+')
-
-
-def _sanitize_group_ids(value):
-    """归一化为去重、保序的字符串群ID列表。
-
-    支持传入: list/tuple、逗号或空白分隔的字符串、单值。
-    空 -> [] (表示对所有群聊生效)。
-    """
-    if value is None or value == '':
-        return []
-    if isinstance(value, str):
-        parts = _GID_SPLIT.split(value)
-    elif isinstance(value, (list, tuple)):
-        parts = []
-        for v in value:
-            if isinstance(v, (list, tuple)):
-                parts.extend(str(x) for x in v)
-            elif v is not None:
-                parts.append(str(v))
-    else:
-        parts = [str(value)]
-    out, seen = [], set()
-    for p in parts:
-        s = str(p).strip()
-        if s and s not in seen:
-            seen.add(s)
-            out.append(s)
-    return out
-
-
-def _sanitize_button(b):
-    """清洗单个按钮 dict, 返回框架可用 dict; 无效返回 None。"""
-    if not isinstance(b, dict):
-        return None
-    text = str(b.get('text', '')).strip()
-    if not text:
-        return None
-    out = {'text': text[:80]}
-
-    link = b.get('link')
-    try:
-        btype = int(b.get('type', 2))
-    except (TypeError, ValueError):
-        btype = 2
-    if btype not in _BTN_TYPES:
-        btype = 2
-
-    if link not in (None, ''):
-        # 链接按钮: 框架据 link 强制 type=0
-        out['link'] = str(link)
-        btype = 0
-    else:
-        out['type'] = btype
-        data = b.get('data')
-        data = '' if data is None else str(data)
-        if not data and btype in (1, 2):
-            # 回调/输入按钮缺省 data 时回退到文字, 保证点击可被识别
-            data = text
-        if data:
-            out['data'] = data
-
-    try:
-        style = int(b.get('style', 1))
-    except (TypeError, ValueError):
-        style = 1
-    if style in _BTN_STYLES:
-        out['style'] = style
-
-    for f in ('show', 'tips'):
-        v = b.get(f)
-        if v not in (None, ''):
-            out[f] = str(v)[:120]
-
-    if b.get('reply'):
-        out['reply'] = True
-    if b.get('enter'):
-        out['enter'] = True
-
-    if b.get('limit') not in (None, ''):
-        try:
-            lim = int(b['limit'])
-            if lim >= 0:
-                out['limit'] = lim
-        except (TypeError, ValueError):
-            pass
-
-    # 权限: permission > role > list > admin
-    perm = b.get('permission')
-    role = b.get('role')
-    ulist = b.get('list')
-    if isinstance(perm, dict):
-        out['permission'] = perm
-    elif role:
-        out['role'] = [str(x) for x in role] if isinstance(role, (list, tuple)) else [str(role)]
-    elif ulist:
-        if isinstance(ulist, str):
-            ulist = [x for x in _GID_SPLIT.split(ulist) if x]
-        out['list'] = [str(x) for x in ulist]
-    elif b.get('admin'):
-        out['admin'] = True
-
-    # 插件级扩展: 回调按钮点击后自动回复 (仅 type=1 保留)
-    cr = b.get('callback_reply')
-    if btype == 1 and cr not in (None, ''):
-        out['callback_reply'] = str(cr)
-
-    return out
-
-
-def _sanitize_buttons(value):
-    """归一化为二维按钮数组 list[list[dict]] (行 x 列)。"""
-    if not value:
-        return []
-    rows_in = value
-    # 容错: 传入一维按钮数组 -> 视为单行
-    if isinstance(rows_in, (list, tuple)) and rows_in and isinstance(rows_in[0], dict):
-        rows_in = [rows_in]
-    if not isinstance(rows_in, (list, tuple)):
-        return []
-    rows = []
-    for row in rows_in:
-        if isinstance(row, dict):
-            row = row.get('buttons') or row.get('btns') or [row]
-        if not isinstance(row, (list, tuple)):
-            continue
-        btns = []
-        for b in row:
-            sb = _sanitize_button(b)
-            if sb is not None:
-                btns.append(sb)
-            if len(btns) >= _BTN_MAX_COLS:
-                break
-        if btns:
-            rows.append(btns)
-        if len(rows) >= _BTN_MAX_ROWS:
-            break
-    return rows
-
-
-def _buttons_for_send(buttons):
-    """剥离插件级字段 (callback_reply), 返回纯框架按钮供下发。"""
-    if not buttons:
-        return None
-    out = []
-    for row in buttons:
-        new_row = [{k: v for k, v in b.items() if k != 'callback_reply'} for b in row]
-        if new_row:
-            out.append(new_row)
-    return out or None
-
-
-def _validate_buttons(raw):
-    """校验面板提交的原始 buttons, 返回错误提示字符串; 合法返回 None。"""
-    if raw in (None, '', []):
-        return None
-    if not isinstance(raw, list):
-        return '按钮配置格式应为二维数组(行/列)'
-    rows = raw
-    if rows and isinstance(rows[0], dict):
-        rows = [rows]
-    if len(rows) > _BTN_MAX_ROWS:
-        return f'按钮最多 {_BTN_MAX_ROWS} 行'
-    for ri, row in enumerate(rows, 1):
-        if not isinstance(row, list):
-            return f'第 {ri} 行按钮格式错误'
-        if len(row) > _BTN_MAX_COLS:
-            return f'第 {ri} 行按钮超过 {_BTN_MAX_COLS} 个'
-        for ci, b in enumerate(row, 1):
-            if not isinstance(b, dict):
-                return f'第 {ri} 行第 {ci} 个按钮格式错误'
-            if not str(b.get('text', '')).strip():
-                return f'第 {ri} 行第 {ci} 个按钮: 文字不能为空'
-            has_link = b.get('link') not in (None, '')
-            if 'type' in b and b.get('type') not in (None, ''):
-                try:
-                    bt = int(b['type'])
-                except (TypeError, ValueError):
-                    return f'第 {ri} 行第 {ci} 个按钮: 类型非法'
-                if bt not in _BTN_TYPES:
-                    return f'第 {ri} 行第 {ci} 个按钮: 类型须为 0/1/2'
-                if bt == 0 and not has_link:
-                    return f'第 {ri} 行第 {ci} 个按钮: 链接按钮需填写跳转 URL'
-            if has_link and not str(b['link']).strip():
-                return f'第 {ri} 行第 {ci} 个按钮: 跳转 URL 不能为空'
-            if b.get('style') not in (None, ''):
-                try:
-                    st = int(b['style'])
-                except (TypeError, ValueError):
-                    return f'第 {ri} 行第 {ci} 个按钮: 样式非法'
-                if st not in _BTN_STYLES:
-                    return f'第 {ri} 行第 {ci} 个按钮: 样式须为 0-4'
-            if b.get('limit') not in (None, ''):
-                try:
-                    if int(b['limit']) < 0:
-                        return f'第 {ri} 行第 {ci} 个按钮: 点击上限不能为负'
-                except (TypeError, ValueError):
-                    return f'第 {ri} 行第 {ci} 个按钮: 点击上限须为整数'
-    return None
 
 
 # ==================== 存储层 (YAML + mtime 热重载) ====================
@@ -645,12 +469,21 @@ def _find_callback_reply(data):
     for r in store.get_rules():
         if not r.get('enabled', True):
             continue
-        for row in r.get('buttons') or []:
-            for b in row:
-                if b.get('type') == 1 and str(b.get('data', '')) == str(data):
-                    cr = b.get('callback_reply')
-                    if cr:
-                        return cr
+        tpl = btn.find_callback_reply(r.get('buttons') or [], data)
+        if tpl:
+            return tpl
+    return None
+
+
+def _kw_callback_provider(event, data):
+    """共享回调注册表的提供者: 命中关键词规则的回调按钮则返回已渲染回复文本。"""
+    if not store.loaded:
+        return None
+    if not store.get_config().get('global_enabled', True):
+        return None
+    tpl = _find_callback_reply(data)
+    if tpl:
+        return _render_reply(tpl, _build_vars(event, None))
     return None
 
 
@@ -692,30 +525,34 @@ async def autoreply_dispatcher(event, match):
         report_error(PLUGIN, '关键词自动回复', e, context={'rule': rule.get('name')})
 
 
-@handler(r'[\s\S]*', name='关键词按钮回调', desc='处理关键词回复按钮的回调点击',
+@handler(r'[\s\S]*', name='关键词按钮回调', desc='处理关键词回复及共享组件按钮的回调点击',
          priority=-9998, event_types=['INTERACTION_CREATE'])
 async def autoreply_callback(event, match):
-    """回调按钮 (type=1) 点击 -> INTERACTION_CREATE, 按框架约定应答并按需回复。"""
-    if not store.loaded:
-        return
+    """回调按钮 (type=1) 点击 -> INTERACTION_CREATE 的唯一统一处理器。
+
+    超时根因修复: 客户端点击回调按钮后需在数秒内收到 op12 ACK, 否则提示
+    "请求超时"。原实现在应答前先 await maybe_reload() (磁盘 IO) 再查找规则,
+    把磁盘读取/规则匹配排在 set_callback_code 之前, 高负载或大配置时会拖慢
+    ACK。现在第一时间同步应答, 任何 IO/查找/回复都在应答之后, 与 ACK 解耦。
+
+    同时作为跨插件统一回调入口: 通过共享组件的回调注册表询问所有插件
+    (关键词回复 + 今日老婆 等), 命中即回复。
+    """
+    # 1) 第一时间同步应答交互 (op12 ACK, 0=成功), 不被任何 await/IO 阻塞
     try:
-        await store.maybe_reload()
-        if not store.get_config().get('global_enabled', True):
-            event.set_callback_code(0)
-            return
-        data = getattr(event, 'content', '') or ''
-        reply_tpl = _find_callback_reply(data)
-        # 按框架规定应答交互 (op12 ACK), 0 = 成功
-        try:
-            event.set_callback_code(0)
-        except Exception:
-            pass
-        if reply_tpl:
-            reply_text = _render_reply(reply_tpl, _build_vars(event, None))
-            if reply_text:
-                await event.reply(reply_text)
+        event.set_callback_code(0)
+    except Exception:
+        pass
+    data = getattr(event, 'content', '') or ''
+    if not data:
+        return
+    # 2) 应答已发出, 后续回复不影响 ACK 时延; 跨插件统一查找回调回复
+    try:
+        reply_text = btn.resolve_callback_reply(event, data)
+        if reply_text:
+            await event.reply(reply_text)
     except Exception as e:
-        report_error(PLUGIN, '关键词按钮回调', e, context={'data': getattr(event, 'content', '')})
+        report_error(PLUGIN, '关键词按钮回调', e, context={'data': data})
 
 
 @handler(r'^重载关键词$', name='重载关键词规则', desc='手动重载关键词配置', priority=100)
@@ -845,6 +682,8 @@ async def api_test(request):
 @on_load
 async def _on_load():
     await store.init()
+    # 注册共享回调提供者 (按 key 幂等, 热重载重复调用安全)
+    btn.register_callback_provider('关键词回复', _kw_callback_provider)
     html_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'panel.html')
     register_page(
         key=_PAGE_KEY,
@@ -859,5 +698,6 @@ async def _on_load():
 
 @on_unload
 def _on_unload():
+    btn.unregister_callback_provider('关键词回复')
     unregister_page(_PAGE_KEY)
     log.info('关键词自动回复插件已卸载')

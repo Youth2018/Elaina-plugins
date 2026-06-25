@@ -464,7 +464,8 @@ function renderBtnBuilder(){
   const typeOpt = (v)=>['<option value="0"'+(v===0?' selected':'')+'>跳转链接</option>',
     '<option value="1"'+(v===1?' selected':'')+'>回调</option>',
     '<option value="2"'+(v===2?' selected':'')+'>填充输入</option>'].join('');
-  const styleOpt = (v)=>[0,1,2,3,4].map(s=>'<option value="'+s+'"'+(v===s?' selected':'')+'>样式'+s+'</option>').join('');
+  const STYLE_LABELS = {0:'灰框灰字',1:'蓝框蓝字',2:'黑框黑字',3:'黑框红字',4:'蓝底白字'};
+  const styleOpt = (v)=>[0,1,2,3,4].map(s=>'<option value="'+s+'"'+(v===s?' selected':'')+'>'+STYLE_LABELS[s]+'</option>').join('');
   box.innerHTML = BTN_ROWS.map((row,ri)=>`<div class="btn-row">
     <div class="btn-row-head">
       <span class="lbl">第 ${ri+1} 行 (${row.length}/${BTN_MAX_COLS})</span>

@@ -12,16 +12,40 @@
 
 import os
 import re
+import sys
 import time
 import json
 import random
 import asyncio
+import importlib.util as _ilu
 from datetime import datetime, timedelta
 
 import core.plugin.context as _ctx_mod
 from core.plugin.decorators import handler, on_load, on_unload
 from core.plugin.web_pages import register_page, register_route, unregister_page
 from core.base.logger import get_logger, PLUGIN, report_error
+
+
+# ─── 共享按钮组件 (与「关键词回复」插件统一按钮逻辑/样式/回调) ───
+# 以固定 sys.modules 名按文件路径加载, 保证与关键词回复插件拿到同一模块实例
+# (回调提供者注册表跨插件共享); 兼容部署与仓库/测试两种目录布局。
+def _load_button_component():
+    name = 'elaina_button_component'
+    mod = sys.modules.get(name)
+    if mod is not None:
+        return mod
+    path = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        '_shared', 'button_component.py',
+    )
+    spec = _ilu.spec_from_file_location(name, path)
+    mod = _ilu.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+btn = _load_button_component()
 
 __plugin_meta__ = {
     'name': '今日老婆',
@@ -71,8 +95,12 @@ def validate_config(data):
             raise ValueError(f'{k} 必须为文本')
     if 'exclude_self' in data and not isinstance(data['exclude_self'], bool):
         raise ValueError('排除自己必须为布尔值')
-    if 'buttons' in data and not isinstance(data['buttons'], list):
-        raise ValueError('按钮配置必须为数组')
+    if 'buttons' in data:
+        if not isinstance(data['buttons'], list):
+            raise ValueError('按钮配置必须为数组')
+        err = btn.validate_buttons(data['buttons'])
+        if err:
+            raise ValueError(err)
 
 
 def _normalize_config(data):
@@ -377,8 +405,22 @@ def _cfg_hours(config):
 
 
 def _buttons(config):
-    btns = config.get('buttons') or []
-    return btns if btns else None
+    """清洗配置按钮并剥离插件级字段, 返回供框架下发的纯按钮 (与关键词回复统一)。"""
+    return btn.buttons_for_send(btn.sanitize_buttons(config.get('buttons') or []))
+
+
+def _wife_callback_provider(event, data):
+    """共享回调注册表的提供者: 今日老婆配置按钮 (type=1) 点击后的自动回复。
+
+    回调由关键词回复插件中唯一的 INTERACTION_CREATE handler 统一应答后调用,
+    这里仅负责根据 callback_reply 返回已渲染文本。
+    """
+    config = store.get()
+    tpl = btn.find_callback_reply(btn.sanitize_buttons(config.get('buttons') or []), data)
+    if tpl:
+        hours = _cfg_hours(config)
+        return render_vars(tpl, _build_vars(event, '', hours, timedelta(0)))
+    return None
 
 
 # ─── 主 handler ───
@@ -462,6 +504,8 @@ async def reset_all_cooldown(event, match):
 async def init():
     await store.init()
     await state.init()
+    # 注册共享回调提供者 (热重载重复调用安全); 回调由关键词回复插件统一应答
+    btn.register_callback_provider('今日老婆', _wife_callback_provider)
 
     html_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'wife_panel.html')
     register_page(
@@ -477,6 +521,7 @@ async def init():
 
 @on_unload
 def cleanup():
+    btn.unregister_callback_provider('今日老婆')
     unregister_page(_PAGE_KEY)
     log.info('今日老婆插件已卸载')
 

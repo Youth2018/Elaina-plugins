@@ -64,7 +64,7 @@
 
 ### 按钮属性（透传框架原生字段）
 
-`text`（按钮文字，必填）、`type`、`data` / `link`、`style`（0灰框 1蓝框 2黑框 3黑框红字 4蓝底白字）、
+`text`（按钮文字，必填）、`type`、`data` / `link`、`style`（0灰框灰字 1蓝框蓝字 2黑框黑字 3黑框红字 4蓝底白字）、
 `show`、`reply`、`enter`、`limit`、`tips`、`permission`、`role`、`list`、`admin`。
 未识别字段会被丢弃，确保下发 payload 干净。
 

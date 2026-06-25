@@ -136,7 +136,11 @@ cooldown = CooldownStore()
 
 # ─── 群成员查询 ───
 def _get_group_members(appid, group_id):
-    """从框架 data.db 获取群成员 user_id 列表"""
+    """从框架 data.db 获取群成员 user_id 列表 (发言/调用过 bot 的用户)
+
+    框架会把机器人自身也写进 groups_users (条目带 is_bot=True),
+    抽取时必须排除, 否则机器人可能被抽成今日老婆。
+    """
     from core.bot.manager import _bot_manager_ref
     if not _bot_manager_ref:
         return []
@@ -147,10 +151,15 @@ def _get_group_members(appid, group_id):
     rows = ls.query_data('SELECT users FROM groups_users WHERE group_id=?', (group_id,))
     if not rows:
         return []
-    raw_list = json.loads(rows[0].get('users', '[]'))
+    try:
+        raw_list = json.loads(rows[0].get('users', '[]'))
+    except (json.JSONDecodeError, TypeError):
+        return []
     user_ids = []
     for item in raw_list:
         if isinstance(item, dict):
+            if item.get('is_bot'):
+                continue
             uid = item.get('userid', '')
             if uid:
                 user_ids.append(uid)
@@ -171,25 +180,25 @@ async def today_wife(event, match):
         await event.reply(f'你已经抽过今日老婆了，{hours}小时后再来吧~', msg_type=0)
         return
 
+    # 候选池: 发言/调用过 bot 的群成员 (已排除机器人自身与空 id)
     members = await asyncio.to_thread(_get_group_members, event.appid, event.group_id)
-
-    # 过滤掉机器人自身
     members = [uid for uid in members if uid]
 
-    # 过滤掉调用者 (若配置排除自己)
+    # 排除调用者 (若配置)
     exclude_self = config.get('exclude_self', True)
-    if exclude_self and event.user_id in members:
-        members = [uid for uid in members if uid != event.user_id]
+    candidates = [uid for uid in members if uid != event.user_id] if exclude_self else members
 
-    # 检查池是否为空
-    if not members:
-        msg = config.get('fallback_only_self' if exclude_self else 'fallback_no_pool',
-                         '群里没有可选的老婆候选人~')
+    # 池为空: 区分"群里没记录到其他人"与"只有调用者自己"
+    if not candidates:
+        if exclude_self and event.user_id in members:
+            msg = config.get('fallback_only_self', DEFAULT_CONFIG['fallback_only_self'])
+        else:
+            msg = config.get('fallback_no_pool', DEFAULT_CONFIG['fallback_no_pool'])
         await event.reply(msg, msg_type=0)
         return
 
     # 随机抽取
-    wife_id = random.choice(members)
+    wife_id = random.choice(candidates)
 
     # 构造头像 URL
     avatar_me = f'https://q.qlogo.cn/qqapp/{event.appid}/{event.user_id}/640'

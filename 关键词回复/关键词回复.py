@@ -530,15 +530,27 @@ async def autoreply_dispatcher(event, match):
 async def autoreply_callback(event, match):
     """回调按钮 (type=1) 点击 -> INTERACTION_CREATE 的唯一统一处理器。
 
-    超时根因修复: 客户端点击回调按钮后需在数秒内收到 op12 ACK, 否则提示
-    "请求超时"。原实现在应答前先 await maybe_reload() (磁盘 IO) 再查找规则,
-    把磁盘读取/规则匹配排在 set_callback_code 之前, 高负载或大配置时会拖慢
-    ACK。现在第一时间同步应答, 任何 IO/查找/回复都在应答之后, 与 ACK 解耦。
+    超时根因 (实测定位): 客户端点击回调按钮后, QQ 平台要求机器人在数秒内通过
+    REST 接口 PUT /interactions/{interaction_id} {"code":0} 进行"回应", 否则
+    客户端一直 loading 直到提示"请求超时" (见官方文档 message/trans/msg-btn)。
+    框架在 WS 模式下只发送 op12 帧, 而 op12 仅用于 HTTP 回调(webhook)模式,
+    WS 模式下不能作为交互回应, 所以无论应答多快客户端都会超时。
+
+    修复: 第一时间走 REST 接口回应交互 (event.sender.ack_interaction ->
+    PUT /interactions/{id}), 这才是 WS 模式下平台认可的回应通道; 同时保留
+    set_callback_code(0) 以兼容 webhook 模式。任何查找/回复都排在回应之后。
 
     同时作为跨插件统一回调入口: 通过共享组件的回调注册表询问所有插件
     (关键词回复 + 今日老婆 等), 命中即回复。
     """
-    # 1) 第一时间同步应答交互 (op12 ACK, 0=成功), 不被任何 await/IO 阻塞
+    # 1) 第一时间通过 REST 接口回应交互 (WS 模式下平台认可的唯一回应通道)
+    try:
+        sender = getattr(event, 'sender', None)
+        if sender is not None:
+            await sender.ack_interaction(event, 0)
+    except Exception as e:
+        report_error(PLUGIN, '关键词按钮回调应答', e)
+    # 2) 兼容 webhook(HTTP 回调)模式: 同步设置 op12 ACK 状态码
     try:
         event.set_callback_code(0)
     except Exception:
@@ -546,7 +558,7 @@ async def autoreply_callback(event, match):
     data = getattr(event, 'content', '') or ''
     if not data:
         return
-    # 2) 应答已发出, 后续回复不影响 ACK 时延; 跨插件统一查找回调回复
+    # 3) 回应已发出, 后续回复不影响超时; 跨插件统一查找回调回复
     try:
         reply_text = btn.resolve_callback_reply(event, data)
         if reply_text:

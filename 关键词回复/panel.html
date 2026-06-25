@@ -102,6 +102,21 @@
   /* var reference */
   .var-ref{background:var(--card2);border:1px solid var(--bd);border-radius:8px;padding:12px;margin-top:12px;font-size:12px;line-height:1.8}
   .var-ref code{background:var(--card);border:1px solid var(--bd);border-radius:4px;padding:1px 6px;color:var(--accent)}
+  /* pill: group / btn */
+  .pill.grp{background:rgba(16,163,127,.12);color:#10a37f}
+  .pill.btn{background:rgba(91,108,255,.12);color:var(--accent)}
+  /* button builder */
+  .btn-builder{border:1px solid var(--bd);border-radius:8px;padding:10px;background:var(--card2)}
+  .btn-row{border:1px dashed var(--bd);border-radius:8px;padding:8px;margin-bottom:8px;background:var(--card)}
+  .btn-row-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px}
+  .btn-row-head .lbl{font-size:12px;color:var(--mut);font-weight:600}
+  .btn-cell{border:1px solid var(--bd);border-radius:6px;padding:8px;margin-bottom:6px;background:var(--card2)}
+  .btn-cell .bc-line{display:flex;gap:6px;margin-bottom:6px;flex-wrap:wrap;align-items:center}
+  .btn-cell .bc-line label{min-width:auto;font-weight:normal;font-size:12px;color:var(--mut)}
+  .btn-cell input,.btn-cell select{font-size:13px;padding:6px 8px;min-width:90px}
+  .btn-cell .mini{flex:0 0 auto}
+  .mini-btn{font-size:12px;padding:5px 10px}
+  .mini-btn.ghost{background:var(--card);border:1px solid var(--bd);color:var(--fg)}
 </style>
 </head>
 <body>
@@ -182,6 +197,11 @@
         <label style="font-weight:normal;min-width:auto;cursor:pointer"><input type="radio" name="test-scope" value="group" checked> 群聊</label>
         <label style="font-weight:normal;min-width:auto;cursor:pointer"><input type="radio" name="test-scope" value="direct"> 私聊</label>
       </div>
+      <div class="row">
+        <label>模拟群ID</label>
+        <input type="text" id="test-group-id" placeholder="可选: 验证群定向规则, 留空用默认占位群ID">
+        <div class="hint">仅群聊场景生效。填入某条规则配置的群ID, 可验证该规则是否只在指定群触发。</div>
+      </div>
       <div class="toolbar">
         <button onclick="runTest()">测试匹配</button>
         <button class="ghost" onclick="loadState()">↻ 重新加载规则</button>
@@ -247,6 +267,19 @@
             <option value="off">强制纯文本</option>
           </select>
         </div>
+      </div>
+      <div class="field">
+        <label>群聊定向 (群ID)</label>
+        <textarea id="f-group-ids" placeholder="每行一个群ID, 也可用逗号/空格分隔&#10;留空 = 在所有群聊生效" style="min-height:70px"></textarea>
+        <div class="hint">仅当填写具体群ID时, 该规则<b>只在这些群聊</b>触发; <b>留空则在所有群聊生效</b>。群ID为QQ群的 OpenID (<code>{group_id}</code>)。</div>
+      </div>
+      <div class="field">
+        <label style="display:flex;justify-content:space-between;align-items:center">
+          <span>自定义按钮 (随回复发送)</span>
+          <button type="button" class="mini-btn ghost" onclick="addBtnRow()">+ 添加按钮行</button>
+        </label>
+        <div id="btn-builder" class="btn-builder"></div>
+        <div class="hint">最多 5 行, 每行最多 5 个按钮。类型: <code>跳转链接</code> 需填链接; <code>回调</code>/<code>填充输入</code> 需填 data。回调按钮点击会触发框架交互回调 (自动应答), 可选填「点击回复」实现自动响应。</div>
       </div>
       <div class="check-row">
         <label><input type="checkbox" id="f-enabled" checked> 启用此规则</label>
@@ -338,6 +371,17 @@ function mdPill(r){
   if(r.use_markdown===false) return '<span class="pill md off" title="强制纯文本">MD</span>';
   return '<span class="pill md off" title="跟随全局">MD</span>';
 }
+function groupPill(r){
+  const n = (r.group_ids||[]).length;
+  if(!n) return '';
+  return ' <span class="pill grp" title="'+esc((r.group_ids||[]).join(', '))+'">群×'+n+'</span>';
+}
+function btnPill(r){
+  const rows = r.buttons||[];
+  const n = rows.reduce((a,row)=>a+(Array.isArray(row)?row.length:0),0);
+  if(!n) return '';
+  return ' <span class="pill btn" title="'+rows.length+' 行 '+n+' 个按钮">⌨'+n+'</span>';
+}
 function renderRules(){
   const list = sortedRules();
   $('rules-stat').innerHTML = '共 <b>'+RULES.length+'</b> 条 · <b>'+RULES.filter(r=>r.enabled).length+'</b> 条启用';
@@ -352,8 +396,8 @@ function renderRules(){
     <td><b>${esc(r.name)}</b><div class="mono" style="margin-top:2px;color:var(--accent)">${esc(r.keyword)}</div></td>
     <td>${modePill(r.match_mode)}</td>
     <td><span class="prio">${r.priority||0}</span></td>
-    <td>${scopePill(r.scope)}</td>
-    <td>${mdPill(r)}</td>
+    <td>${scopePill(r.scope)}${groupPill(r)}</td>
+    <td>${mdPill(r)}${btnPill(r)}</td>
     <td><div class="row-actions">
       <button class="icon-btn" title="上移" ${i===0?'disabled':''} onclick="moveRule(${i},-1)">▲</button>
       <button class="icon-btn" title="下移" ${i===list.length-1?'disabled':''} onclick="moveRule(${i},1)">▼</button>
@@ -390,6 +434,128 @@ async function moveRule(index, dir){
   if(r.success){ RULES = r.rules || RULES; renderRules(); }
 }
 
+// ===== 按钮构建器 =====
+const BTN_MAX_ROWS = 5, BTN_MAX_COLS = 5;
+let BTN_ROWS = [];   // [[{text,type,data,link,style,callback_reply}, ...], ...]
+
+function newBtnCell(){ return {text:'', type:1, data:'', link:'', style:1, callback_reply:''}; }
+
+function syncButtonsFromDom(){
+  // 把当前 DOM 输入同步回 BTN_ROWS, 以免重渲染丢失编辑
+  document.querySelectorAll('#btn-builder .btn-cell').forEach(el=>{
+    const ri=+el.dataset.ri, ci=+el.dataset.ci;
+    if(!BTN_ROWS[ri] || !BTN_ROWS[ri][ci]) return;
+    const c = BTN_ROWS[ri][ci];
+    c.text = el.querySelector('.bc-text').value;
+    c.type = parseInt(el.querySelector('.bc-type').value,10);
+    c.style = parseInt(el.querySelector('.bc-style').value,10);
+    const dl = el.querySelector('.bc-data');
+    if(c.type===0) c.link = dl.value; else c.data = dl.value;
+    const cr = el.querySelector('.bc-cbreply');
+    c.callback_reply = cr ? cr.value : '';
+  });
+}
+function renderBtnBuilder(){
+  const box = $('btn-builder');
+  if(!BTN_ROWS.length){
+    box.innerHTML = '<div style="color:var(--mut);font-size:12px;text-align:center;padding:8px">无按钮 · 点击右上「+ 添加按钮行」</div>';
+    return;
+  }
+  const typeOpt = (v)=>['<option value="0"'+(v===0?' selected':'')+'>跳转链接</option>',
+    '<option value="1"'+(v===1?' selected':'')+'>回调</option>',
+    '<option value="2"'+(v===2?' selected':'')+'>填充输入</option>'].join('');
+  const styleOpt = (v)=>[0,1,2,3,4].map(s=>'<option value="'+s+'"'+(v===s?' selected':'')+'>样式'+s+'</option>').join('');
+  box.innerHTML = BTN_ROWS.map((row,ri)=>`<div class="btn-row">
+    <div class="btn-row-head">
+      <span class="lbl">第 ${ri+1} 行 (${row.length}/${BTN_MAX_COLS})</span>
+      <span>
+        <button type="button" class="mini-btn ghost" ${row.length>=BTN_MAX_COLS?'disabled':''} onclick="addBtnCell(${ri})">+ 按钮</button>
+        <button type="button" class="mini-btn ghost" onclick="removeBtnRow(${ri})">删除行</button>
+      </span>
+    </div>
+    ${row.map((c,ci)=>`<div class="btn-cell" data-ri="${ri}" data-ci="${ci}">
+      <div class="bc-line">
+        <label>文字</label><input class="bc-text" type="text" maxlength="20" value="${esc(c.text)}" placeholder="按钮文字" style="flex:1">
+        <button type="button" class="mini-btn ghost mini" onclick="removeBtnCell(${ri},${ci})">✕</button>
+      </div>
+      <div class="bc-line">
+        <label>类型</label>
+        <select class="bc-type" onchange="onBtnTypeChange(${ri},${ci},this.value)">${typeOpt(c.type)}</select>
+        <label>样式</label>
+        <select class="bc-style">${styleOpt(c.style)}</select>
+      </div>
+      <div class="bc-line">
+        <label class="bc-dl-label">${c.type===0?'链接':'data'}</label>
+        <input class="bc-data" type="text" value="${esc(c.type===0?(c.link||''):(c.data||''))}" placeholder="${c.type===0?'https://...':(c.type===2?'/指令 文本':'回调标识 data')}" style="flex:1">
+      </div>
+      ${c.type===1?`<div class="bc-line">
+        <label>点击回复</label>
+        <input class="bc-cbreply" type="text" value="${esc(c.callback_reply||'')}" placeholder="可选: 点击后机器人自动回复的文本 (支持变量)" style="flex:1">
+      </div>`:''}
+    </div>`).join('')}
+  </div>`).join('');
+}
+function onBtnTypeChange(ri,ci,val){
+  syncButtonsFromDom();
+  BTN_ROWS[ri][ci].type = parseInt(val,10);
+  renderBtnBuilder();
+}
+function addBtnRow(){
+  syncButtonsFromDom();
+  if(BTN_ROWS.length>=BTN_MAX_ROWS){ toast('最多 '+BTN_MAX_ROWS+' 行'); return; }
+  BTN_ROWS.push([newBtnCell()]);
+  renderBtnBuilder();
+}
+function removeBtnRow(ri){
+  syncButtonsFromDom();
+  BTN_ROWS.splice(ri,1);
+  renderBtnBuilder();
+}
+function addBtnCell(ri){
+  syncButtonsFromDom();
+  if(BTN_ROWS[ri].length>=BTN_MAX_COLS){ toast('每行最多 '+BTN_MAX_COLS+' 个'); return; }
+  BTN_ROWS[ri].push(newBtnCell());
+  renderBtnBuilder();
+}
+function removeBtnCell(ri,ci){
+  syncButtonsFromDom();
+  BTN_ROWS[ri].splice(ci,1);
+  if(!BTN_ROWS[ri].length) BTN_ROWS.splice(ri,1);
+  renderBtnBuilder();
+}
+function loadButtons(buttons){
+  BTN_ROWS = [];
+  (buttons||[]).forEach(row=>{
+    if(!Array.isArray(row)) return;
+    const r=[];
+    row.forEach(b=>{
+      if(!b||typeof b!=='object') return;
+      const t = [0,1,2].includes(b.type)?b.type:(b.link?0:1);
+      r.push({text:b.text||'', type:t, data:b.data||'', link:b.link||'',
+        style:[0,1,2,3,4].includes(b.style)?b.style:1, callback_reply:b.callback_reply||''});
+    });
+    if(r.length) BTN_ROWS.push(r);
+  });
+  renderBtnBuilder();
+}
+function collectButtons(){
+  syncButtonsFromDom();
+  const out=[];
+  BTN_ROWS.forEach(row=>{
+    const r=[];
+    row.forEach(c=>{
+      if(!String(c.text||'').trim()) return;  // 跳过空文字按钮
+      const b={text:String(c.text).trim(), type:c.type, style:c.style};
+      if(c.type===0) b.link=String(c.link||'').trim();
+      else b.data=String(c.data||'').trim();
+      if(c.type===1 && String(c.callback_reply||'').trim()) b.callback_reply=String(c.callback_reply).trim();
+      r.push(b);
+    });
+    if(r.length) out.push(r);
+  });
+  return out;
+}
+
 // ===== 编辑器 =====
 function openEditor(rule){
   const r = rule || {};
@@ -405,6 +571,8 @@ function openEditor(rule){
   $('f-use-markdown').value = um===true?'on':(um===false?'off':'inherit');
   $('f-enabled').checked = r.enabled !== false;
   $('f-case').checked = !!r.case_sensitive;
+  $('f-group-ids').value = (r.group_ids||[]).join('\n');
+  loadButtons(r.buttons||[]);
   updateKwHint();
   $('editor-mask').classList.add('show');
 }
@@ -419,8 +587,18 @@ function updateKwHint(){
   else h.innerHTML = '模糊匹配: 消息中包含关键词即命中';
 }
 
+function parseGroupIds(raw){
+  return (raw||'').split(/[\s,，、;；]+/).map(s=>s.trim()).filter(Boolean)
+    .filter((v,i,a)=>a.indexOf(v)===i);
+}
 async function saveRule(){
   const umVal = $('f-use-markdown').value;
+  const buttons = collectButtons();
+  // 前端校验: 跳转链接需 http(s), 非链接需 data
+  for(const row of buttons){ for(const b of row){
+    if(b.type===0 && !/^https?:\/\//i.test(b.link||'')){ toast('跳转链接按钮「'+b.text+'」需填写 http(s) 链接'); return; }
+    if(b.type!==0 && !String(b.data||'').trim()){ toast('按钮「'+b.text+'」需填写 data'); return; }
+  }}
   const payload = {
     name: $('f-name').value.trim(),
     keyword: $('f-keyword').value,
@@ -431,6 +609,8 @@ async function saveRule(){
     use_markdown: umVal==='on'?true:(umVal==='off'?false:null),
     enabled: $('f-enabled').checked,
     case_sensitive: $('f-case').checked,
+    group_ids: parseGroupIds($('f-group-ids').value),
+    buttons: buttons,
   };
   const id = $('f-id').value;
   if(id) payload.id = id;
@@ -476,17 +656,23 @@ async function runTest(){
   const content = $('test-content').value;
   if(!content.trim()){ toast('请输入消息内容'); return; }
   const isGroup = document.querySelector('input[name=test-scope]:checked').value === 'group';
+  const groupId = $('test-group-id').value.trim();
   const box = $('test-result');
   box.classList.remove('hidden');
   box.innerHTML = '<span class="none">测试中...</span>';
-  const j = await api('/test','POST',{content, is_group: isGroup});
+  const j = await api('/test','POST',{content, is_group: isGroup, group_id: groupId});
   if(!j.success){ box.innerHTML = '<span class="none">测试失败</span>'; return; }
   if(!j.matched){
     box.innerHTML = '<span class="none">❌ 没有命中任何规则</span>';
   } else {
     const r = j.matched;
+    const gids = r.group_ids||[];
+    const btns = j.buttons||[];
+    const nbtn = btns.reduce((a,row)=>a+(Array.isArray(row)?row.length:0),0);
     box.innerHTML = '✅ 命中规则: <b>'+esc(r.name)+'</b> '+modePill(r.match_mode)+'<br>'
-      + '优先级: '+(r.priority||0)+' · 作用域: '+r.scope+'<br>'
+      + '优先级: '+(r.priority||0)+' · 作用域: '+r.scope
+      + (gids.length?' · 群定向: '+gids.length+' 个群':' · 群定向: 全部群')
+      + (nbtn?' · 按钮: '+nbtn+' 个':'')+'<br>'
       + '<div class="rendered">'+esc(j.reply)+'</div>';
   }
 }

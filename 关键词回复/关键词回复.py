@@ -10,10 +10,13 @@
   - 三种匹配模式: exact / fuzzy / regex
   - 规则优先级 (越大越先), 多条命中仅回复最高优先级一条
   - 规则级启用/禁用, 作用域 (all/group/direct)
+  - 群聊定向: 每条规则可配置 group_ids, 留空=所有群生效, 填写=仅指定群触发
+  - 自定义按钮: 每条规则可挂载框架原生按钮 (链接/回调/输入指令, 全部属性),
+    随回复一起发送; 回调按钮 (type=1) 点击走 INTERACTION_CREATE, 按框架约定应答
   - 全局开关 + 全局 Markdown, 规则级 use_markdown 三态覆盖
   - 变量替换: 标准变量集 + 正则分组 {match_0}~{match_9}
   - 全量消息触发 (ignore_at_check=True, 无需 @)
-  - 面板: 增删改/上下移排序/测试匹配
+  - 面板: 增删改/上下移排序/测试匹配/群定向/按钮编辑器
 
 依赖: ElainaBot v2 (core.plugin.* / core.base.*)
 """
@@ -51,10 +54,23 @@ SCOPES = ('all', 'group', 'direct')
 RULE_FIELDS = (
     'id', 'name', 'keyword', 'match_mode', 'reply', 'priority',
     'enabled', 'use_markdown', 'case_sensitive', 'scope',
+    'group_ids', 'buttons',
     'created_at', 'updated_at',
 )
 _MSG_TYPE_TEXT = 0
 _MSG_TYPE_MARKDOWN = 2
+
+# 按钮: 框架原生 list[list[dict]] (行 x 列), 字段见 build_keyboard
+_BTN_TYPES = (0, 1, 2)          # 0=跳转链接 1=回调 2=输入指令
+_BTN_STYLES = (0, 1, 2, 3, 4)   # 0灰框 1蓝框 2黑框 3黑框红字 4蓝底白字
+_BTN_MAX_ROWS = 5
+_BTN_MAX_COLS = 5
+# callback_reply 为插件级扩展字段: 回调按钮被点击后自动回复的内容
+# (build_keyboard 仅读取已知键, 该字段不会进入下发 payload)
+_BTN_PASS_KEYS = (
+    'text', 'type', 'data', 'link', 'show', 'style',
+    'reply', 'enter', 'limit', 'tips', 'permission', 'role', 'list', 'admin',
+)
 
 DEFAULT_CONFIG = {
     'global_enabled': True,
@@ -109,6 +125,34 @@ rules:
     use_markdown: true
     case_sensitive: false
     scope: group
+    # group_ids 为空 = 所有群聊生效
+    group_ids: []
+
+  # 群聊定向 + 自定义按钮示例:
+  #   group_ids 填写后该规则仅在所列群聊触发 (私聊不受影响, 见 scope)
+  #   buttons 为框架原生二维数组 (行 x 列), 随回复一起发送
+  - name: 帮助菜单
+    keyword: 菜单
+    match_mode: exact
+    reply: 请选择下面的操作 👇
+    priority: 20
+    enabled: false
+    use_markdown: null
+    case_sensitive: false
+    scope: all
+    group_ids: []          # 例: ['群openid_A', '群openid_B'] 仅这两个群生效
+    buttons:
+      - - text: 官网
+          link: https://example.com      # 跳转链接 (type=0)
+          style: 1
+        - text: 点我回调
+          type: 1                         # 回调按钮 -> INTERACTION_CREATE
+          data: kw_cb_help
+          callback_reply: 你点击了「点我回调」按钮! # 点击后自动回复 (插件级)
+          style: 4
+      - - text: /帮助
+          type: 2                         # 输入指令 (填充到输入框)
+          data: /帮助
 """
 
 _ICON = (
@@ -117,6 +161,209 @@ _ICON = (
     '<polyline points="9 17 4 12 9 7"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/>'
     '</svg>'
 )
+
+
+# ==================== 群定向 / 按钮 清洗 ====================
+
+_GID_SPLIT = re.compile(r'[,，、;；\s]+')
+
+
+def _sanitize_group_ids(value):
+    """归一化为去重、保序的字符串群ID列表。
+
+    支持传入: list/tuple、逗号或空白分隔的字符串、单值。
+    空 -> [] (表示对所有群聊生效)。
+    """
+    if value is None or value == '':
+        return []
+    if isinstance(value, str):
+        parts = _GID_SPLIT.split(value)
+    elif isinstance(value, (list, tuple)):
+        parts = []
+        for v in value:
+            if isinstance(v, (list, tuple)):
+                parts.extend(str(x) for x in v)
+            elif v is not None:
+                parts.append(str(v))
+    else:
+        parts = [str(value)]
+    out, seen = [], set()
+    for p in parts:
+        s = str(p).strip()
+        if s and s not in seen:
+            seen.add(s)
+            out.append(s)
+    return out
+
+
+def _sanitize_button(b):
+    """清洗单个按钮 dict, 返回框架可用 dict; 无效返回 None。"""
+    if not isinstance(b, dict):
+        return None
+    text = str(b.get('text', '')).strip()
+    if not text:
+        return None
+    out = {'text': text[:80]}
+
+    link = b.get('link')
+    try:
+        btype = int(b.get('type', 2))
+    except (TypeError, ValueError):
+        btype = 2
+    if btype not in _BTN_TYPES:
+        btype = 2
+
+    if link not in (None, ''):
+        # 链接按钮: 框架据 link 强制 type=0
+        out['link'] = str(link)
+        btype = 0
+    else:
+        out['type'] = btype
+        data = b.get('data')
+        data = '' if data is None else str(data)
+        if not data and btype in (1, 2):
+            # 回调/输入按钮缺省 data 时回退到文字, 保证点击可被识别
+            data = text
+        if data:
+            out['data'] = data
+
+    try:
+        style = int(b.get('style', 1))
+    except (TypeError, ValueError):
+        style = 1
+    if style in _BTN_STYLES:
+        out['style'] = style
+
+    for f in ('show', 'tips'):
+        v = b.get(f)
+        if v not in (None, ''):
+            out[f] = str(v)[:120]
+
+    if b.get('reply'):
+        out['reply'] = True
+    if b.get('enter'):
+        out['enter'] = True
+
+    if b.get('limit') not in (None, ''):
+        try:
+            lim = int(b['limit'])
+            if lim >= 0:
+                out['limit'] = lim
+        except (TypeError, ValueError):
+            pass
+
+    # 权限: permission > role > list > admin
+    perm = b.get('permission')
+    role = b.get('role')
+    ulist = b.get('list')
+    if isinstance(perm, dict):
+        out['permission'] = perm
+    elif role:
+        out['role'] = [str(x) for x in role] if isinstance(role, (list, tuple)) else [str(role)]
+    elif ulist:
+        if isinstance(ulist, str):
+            ulist = [x for x in _GID_SPLIT.split(ulist) if x]
+        out['list'] = [str(x) for x in ulist]
+    elif b.get('admin'):
+        out['admin'] = True
+
+    # 插件级扩展: 回调按钮点击后自动回复 (仅 type=1 保留)
+    cr = b.get('callback_reply')
+    if btype == 1 and cr not in (None, ''):
+        out['callback_reply'] = str(cr)
+
+    return out
+
+
+def _sanitize_buttons(value):
+    """归一化为二维按钮数组 list[list[dict]] (行 x 列)。"""
+    if not value:
+        return []
+    rows_in = value
+    # 容错: 传入一维按钮数组 -> 视为单行
+    if isinstance(rows_in, (list, tuple)) and rows_in and isinstance(rows_in[0], dict):
+        rows_in = [rows_in]
+    if not isinstance(rows_in, (list, tuple)):
+        return []
+    rows = []
+    for row in rows_in:
+        if isinstance(row, dict):
+            row = row.get('buttons') or row.get('btns') or [row]
+        if not isinstance(row, (list, tuple)):
+            continue
+        btns = []
+        for b in row:
+            sb = _sanitize_button(b)
+            if sb is not None:
+                btns.append(sb)
+            if len(btns) >= _BTN_MAX_COLS:
+                break
+        if btns:
+            rows.append(btns)
+        if len(rows) >= _BTN_MAX_ROWS:
+            break
+    return rows
+
+
+def _buttons_for_send(buttons):
+    """剥离插件级字段 (callback_reply), 返回纯框架按钮供下发。"""
+    if not buttons:
+        return None
+    out = []
+    for row in buttons:
+        new_row = [{k: v for k, v in b.items() if k != 'callback_reply'} for b in row]
+        if new_row:
+            out.append(new_row)
+    return out or None
+
+
+def _validate_buttons(raw):
+    """校验面板提交的原始 buttons, 返回错误提示字符串; 合法返回 None。"""
+    if raw in (None, '', []):
+        return None
+    if not isinstance(raw, list):
+        return '按钮配置格式应为二维数组(行/列)'
+    rows = raw
+    if rows and isinstance(rows[0], dict):
+        rows = [rows]
+    if len(rows) > _BTN_MAX_ROWS:
+        return f'按钮最多 {_BTN_MAX_ROWS} 行'
+    for ri, row in enumerate(rows, 1):
+        if not isinstance(row, list):
+            return f'第 {ri} 行按钮格式错误'
+        if len(row) > _BTN_MAX_COLS:
+            return f'第 {ri} 行按钮超过 {_BTN_MAX_COLS} 个'
+        for ci, b in enumerate(row, 1):
+            if not isinstance(b, dict):
+                return f'第 {ri} 行第 {ci} 个按钮格式错误'
+            if not str(b.get('text', '')).strip():
+                return f'第 {ri} 行第 {ci} 个按钮: 文字不能为空'
+            has_link = b.get('link') not in (None, '')
+            if 'type' in b and b.get('type') not in (None, ''):
+                try:
+                    bt = int(b['type'])
+                except (TypeError, ValueError):
+                    return f'第 {ri} 行第 {ci} 个按钮: 类型非法'
+                if bt not in _BTN_TYPES:
+                    return f'第 {ri} 行第 {ci} 个按钮: 类型须为 0/1/2'
+                if bt == 0 and not has_link:
+                    return f'第 {ri} 行第 {ci} 个按钮: 链接按钮需填写跳转 URL'
+            if has_link and not str(b['link']).strip():
+                return f'第 {ri} 行第 {ci} 个按钮: 跳转 URL 不能为空'
+            if b.get('style') not in (None, ''):
+                try:
+                    st = int(b['style'])
+                except (TypeError, ValueError):
+                    return f'第 {ri} 行第 {ci} 个按钮: 样式非法'
+                if st not in _BTN_STYLES:
+                    return f'第 {ri} 行第 {ci} 个按钮: 样式须为 0-4'
+            if b.get('limit') not in (None, ''):
+                try:
+                    if int(b['limit']) < 0:
+                        return f'第 {ri} 行第 {ci} 个按钮: 点击上限不能为负'
+                except (TypeError, ValueError):
+                    return f'第 {ri} 行第 {ci} 个按钮: 点击上限须为整数'
+    return None
 
 
 # ==================== 存储层 (YAML + mtime 热重载) ====================
@@ -272,6 +519,8 @@ class RuleStore:
             d['use_markdown'] = bool(um)
         d['case_sensitive'] = bool(d.get('case_sensitive', False))
         d['scope'] = d.get('scope') if d.get('scope') in SCOPES else 'all'
+        d['group_ids'] = _sanitize_group_ids(d.get('group_ids'))
+        d['buttons'] = _sanitize_buttons(d.get('buttons'))
         return d
 
 
@@ -304,6 +553,17 @@ def _match_rule(rule, content):
     return None
 
 
+def _group_allowed(rule, event):
+    """群定向校验: group_ids 为空 -> 所有群聊生效;
+    非空 -> 仅当事件为群聊且 group_id 在列表内才放行 (私聊不触发)。"""
+    gids = rule.get('group_ids') or []
+    if not gids:
+        return True
+    if not getattr(event, 'is_group', False):
+        return False
+    return str(getattr(event, 'group_id', '') or '') in gids
+
+
 def _find_match(content, event):
     candidates = []
     for idx, r in enumerate(store.get_rules()):
@@ -313,6 +573,8 @@ def _find_match(content, event):
         if scope == 'group' and not getattr(event, 'is_group', False):
             continue
         if scope == 'direct' and not getattr(event, 'is_direct', False):
+            continue
+        if not _group_allowed(r, event):
             continue
         candidates.append((idx, r))
     candidates.sort(key=lambda x: (-int(x[1].get('priority', 0)), x[0]))
@@ -362,14 +624,34 @@ def _render_reply(template, values):
     return result
 
 
-# ==================== 发送 (Markdown 三态) ====================
+# ==================== 发送 (Markdown 三态 + 按钮) ====================
 
-async def _send_reply(event, content, use_markdown):
+async def _send_reply(event, content, use_markdown, buttons=None):
+    kw = {}
+    btns = _buttons_for_send(buttons)
+    if btns:
+        kw['buttons'] = btns
     if use_markdown is True:
-        return await event.reply(content, msg_type=_MSG_TYPE_MARKDOWN)
+        return await event.reply(content, msg_type=_MSG_TYPE_MARKDOWN, **kw)
     if use_markdown is False:
-        return await event.reply(content, msg_type=_MSG_TYPE_TEXT)
-    return await event.reply(content)
+        return await event.reply(content, msg_type=_MSG_TYPE_TEXT, **kw)
+    return await event.reply(content, **kw)
+
+
+def _find_callback_reply(data):
+    """在所有启用规则的按钮中查找匹配 data 的回调按钮, 返回其 callback_reply 模板。"""
+    if not data:
+        return None
+    for r in store.get_rules():
+        if not r.get('enabled', True):
+            continue
+        for row in r.get('buttons') or []:
+            for b in row:
+                if b.get('type') == 1 and str(b.get('data', '')) == str(data):
+                    cr = b.get('callback_reply')
+                    if cr:
+                        return cr
+    return None
 
 
 # ==================== 全量消息分发 handler ====================
@@ -379,6 +661,9 @@ async def autoreply_dispatcher(event, match):
     if getattr(event, 'is_bot', False):
         return
     if getattr(event, 'is_lifecycle', False):
+        return
+    # 交互回调由 autoreply_callback 处理, 此处不当作普通消息匹配
+    if getattr(event, 'is_interaction', False):
         return
     content = getattr(event, 'content', '') or ''
     if not content.strip():
@@ -395,15 +680,42 @@ async def autoreply_dispatcher(event, match):
     if not rule:
         return
     reply_text = _render_reply(rule.get('reply', ''), _build_vars(event, m))
-    if not reply_text:
+    buttons = rule.get('buttons') or None
+    if not reply_text and not buttons:
         return
     use_md = rule.get('use_markdown')
     if use_md is None:
         use_md = bool(config.get('markdown_enabled', False))
     try:
-        await _send_reply(event, reply_text, use_md)
+        await _send_reply(event, reply_text, use_md, buttons)
     except Exception as e:
         report_error(PLUGIN, '关键词自动回复', e, context={'rule': rule.get('name')})
+
+
+@handler(r'[\s\S]*', name='关键词按钮回调', desc='处理关键词回复按钮的回调点击',
+         priority=-9998, event_types=['INTERACTION_CREATE'])
+async def autoreply_callback(event, match):
+    """回调按钮 (type=1) 点击 -> INTERACTION_CREATE, 按框架约定应答并按需回复。"""
+    if not store.loaded:
+        return
+    try:
+        await store.maybe_reload()
+        if not store.get_config().get('global_enabled', True):
+            event.set_callback_code(0)
+            return
+        data = getattr(event, 'content', '') or ''
+        reply_tpl = _find_callback_reply(data)
+        # 按框架规定应答交互 (op12 ACK), 0 = 成功
+        try:
+            event.set_callback_code(0)
+        except Exception:
+            pass
+        if reply_tpl:
+            reply_text = _render_reply(reply_tpl, _build_vars(event, None))
+            if reply_text:
+                await event.reply(reply_text)
+    except Exception as e:
+        report_error(PLUGIN, '关键词按钮回调', e, context={'data': getattr(event, 'content', '')})
 
 
 @handler(r'^重载关键词$', name='重载关键词规则', desc='手动重载关键词配置', priority=100)
@@ -449,6 +761,9 @@ async def api_save_rule(request):
             return _json({'success': False, 'message': '正则表达式无效'}, status=400)
     if not str(body.get('keyword', '')).strip():
         return _json({'success': False, 'message': '关键词不能为空'}, status=400)
+    btn_err = _validate_buttons(body.get('buttons'))
+    if btn_err:
+        return _json({'success': False, 'message': btn_err}, status=400)
     rule_id = body.get('id')
     if rule_id:
         updated = await store.update_rule(rule_id, body)
@@ -507,9 +822,12 @@ async def api_test(request):
     if not content:
         return _json({'success': True, 'matched': None, 'reply': ''})
     is_group = body.get('is_group', True)
+    # 可指定测试群ID, 验证群定向规则是否命中 (留空用默认占位群ID)
+    test_gid = str(body.get('group_id', '') or '').strip()
+    group_id = (test_gid or 'test_group_openid') if is_group else ''
     fake = types.SimpleNamespace(
         user_id='test_user_openid', username='测试用户',
-        group_id='test_group_openid' if is_group else '',
+        group_id=group_id,
         is_group=bool(is_group), is_direct=not bool(is_group),
         chat_type='group' if is_group else 'direct',
         content=content, raw_content=content, message_id='test_message_id',
@@ -518,7 +836,8 @@ async def api_test(request):
     if not rule:
         return _json({'success': True, 'matched': None, 'reply': ''})
     reply_text = _render_reply(rule.get('reply', ''), _build_vars(fake, m))
-    return _json({'success': True, 'matched': rule, 'reply': reply_text})
+    return _json({'success': True, 'matched': rule, 'reply': reply_text,
+                  'buttons': rule.get('buttons') or []})
 
 
 # ==================== 生命周期 ====================

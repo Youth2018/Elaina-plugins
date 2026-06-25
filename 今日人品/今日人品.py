@@ -17,6 +17,7 @@ import re
 import sys
 import json
 import math
+import struct
 import random
 import asyncio
 import importlib.util as _ilu
@@ -449,6 +450,106 @@ async def _fetch_image_url(config):
     return None
 
 
+def _parse_image_size(data):
+    """从图片字节头解析 (宽, 高); 失败返回 None。
+
+    纯 Python 实现, 不依赖 Pillow, 支持 WebP/PNG/JPEG/GIF (图片 API 返回 webp)。
+    """
+    if not data or len(data) < 16:
+        return None
+    try:
+        # PNG
+        if data[:8] == b'\x89PNG\r\n\x1a\n' and data[12:16] == b'IHDR':
+            w, h = struct.unpack('>II', data[16:24])
+            return int(w), int(h)
+        # GIF
+        if data[:6] in (b'GIF87a', b'GIF89a'):
+            w, h = struct.unpack('<HH', data[6:10])
+            return int(w), int(h)
+        # WebP (RIFF....WEBP)
+        if data[:4] == b'RIFF' and data[8:12] == b'WEBP':
+            fmt = data[12:16]
+            if fmt == b'VP8 ':  # 有损
+                w = struct.unpack('<H', data[26:28])[0] & 0x3FFF
+                h = struct.unpack('<H', data[28:30])[0] & 0x3FFF
+                return int(w), int(h)
+            if fmt == b'VP8L':  # 无损
+                b0, b1, b2, b3 = data[21], data[22], data[23], data[24]
+                w = ((b1 & 0x3F) << 8 | b0) + 1
+                h = ((b3 & 0x0F) << 10 | b2 << 2 | (b1 & 0xC0) >> 6) + 1
+                return int(w), int(h)
+            if fmt == b'VP8X':  # 扩展
+                w = (data[24] | data[25] << 8 | data[26] << 16) + 1
+                h = (data[27] | data[28] << 8 | data[29] << 16) + 1
+                return int(w), int(h)
+            return None
+        # JPEG
+        if data[:2] == b'\xff\xd8':
+            i, n = 2, len(data)
+            while i + 9 < n:
+                if data[i] != 0xFF:
+                    i += 1
+                    continue
+                marker = data[i + 1]
+                if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7,
+                              0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+                    h = struct.unpack('>H', data[i + 5:i + 7])[0]
+                    w = struct.unpack('>H', data[i + 7:i + 9])[0]
+                    return int(w), int(h)
+                seg = struct.unpack('>H', data[i + 2:i + 4])[0]
+                i += 2 + seg
+            return None
+    except Exception:
+        return None
+    return None
+
+
+def _coerce_size(size):
+    """兼容框架 get_image_size 的返回形态 (dict / tuple / list), 取出 (宽, 高)。"""
+    if not size:
+        return None
+    if isinstance(size, dict):
+        w, h = size.get('width'), size.get('height')
+    elif isinstance(size, (tuple, list)) and len(size) >= 2:
+        w, h = size[0], size[1]
+    else:
+        return None
+    try:
+        w, h = int(w), int(h)
+    except (TypeError, ValueError):
+        return None
+    return (w, h) if w > 0 and h > 0 else None
+
+
+async def _probe_image_size(event, url, timeout):
+    """探测图片真实尺寸 (宽, 高); 失败返回 None。
+
+    优先自行下载图片头部并纯 Python 解析 (不依赖框架是否安装 Pillow);
+    再回退到框架 event.sender.get_image_size (兼容其 dict 返回形态)。
+    """
+    try:
+        import aiohttp
+        async with aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=timeout)
+        ) as sess:
+            async with sess.get(url, headers={'Range': 'bytes=0-65535'}) as resp:
+                if resp.status in (200, 206):
+                    data = await resp.content.read()
+                    size = _parse_image_size(data)
+                    if size:
+                        return size
+    except Exception as e:
+        log.warning(f'[今日人品]解析图片头部尺寸失败: {e}')
+    try:
+        getter = getattr(getattr(event, 'sender', None), 'get_image_size', None)
+        if getter:
+            raw = await asyncio.wait_for(getter(url), timeout=timeout)
+            return _coerce_size(raw)
+    except Exception as e:
+        log.warning(f'[今日人品]框架获取图片尺寸失败: {e}')
+    return None
+
+
 async def _render_image_md(event, config):
     """返回 (图片 markdown 或 '', failed)。
 
@@ -459,18 +560,17 @@ async def _render_image_md(event, config):
     url = await _fetch_image_url(config)
     if not url:
         return '', True
-    # 探测真实尺寸以正确渲染 markdown 图片; 失败则使用兜底尺寸 (不视为失败)
-    w, h = 360, 360
     try:
         timeout = float(config.get('image_timeout', 5) or 5)
     except (TypeError, ValueError):
         timeout = 5.0
-    try:
-        size = await asyncio.wait_for(event.sender.get_image_size(url), timeout=timeout)
-        if size and size[0] and size[1]:
-            w, h = int(size[0]), int(size[1])
-    except Exception as e:
-        log.warning(f'[今日人品]获取图片尺寸失败, 使用默认尺寸: {e}')
+    # 探测真实尺寸以按比例渲染 markdown 图片; 失败才用兜底正方形 (不视为失败)
+    size = await _probe_image_size(event, url, timeout)
+    if size:
+        w, h = size
+    else:
+        w = h = max_w_default = int(config.get('image_width') or DEFAULT_CONFIG['image_width'])
+        log.warning('[今日人品]无法探测图片真实尺寸, 使用兜底正方形尺寸')
     # 按配置上限等比缩放, 避免图片过大撑爆消息
     try:
         max_w = int(config.get('image_width') or 0)

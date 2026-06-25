@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>今日人品</title>
+<style>
+  :root{
+    --bg:#f5f6fa; --card:#fff; --card2:#f0f2f7; --fg:#1f2330;
+    --mut:#8a90a2; --bd:#e3e6ef; --accent:#5b6cff; --ok:#16a34a; --err:#dc2626;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC',sans-serif;
+       background:var(--bg);color:var(--fg);padding:18px;font-size:14px}
+  h2{font-size:16px;margin-bottom:4px}
+  .sub{color:var(--mut);font-size:12px;margin-bottom:14px}
+  .card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:18px;margin-bottom:14px}
+  .row{display:flex;align-items:center;gap:10px;margin-bottom:14px;flex-wrap:wrap}
+  label{font-weight:600;min-width:92px}
+  input[type=text],input[type=number],textarea,select{
+    background:var(--card2);border:1px solid var(--bd);border-radius:8px;padding:9px 11px;
+    color:var(--fg);font-size:14px;font-family:inherit;flex:1;min-width:160px;outline:none}
+  input:focus,textarea:focus,select:focus{border-color:var(--accent)}
+  textarea{width:100%;min-height:90px;resize:vertical;line-height:1.6}
+  select{max-width:220px}
+  .hint{color:var(--mut);font-size:12px;margin-top:4px;flex-basis:100%}
+  .hint code{background:var(--card2);border:1px solid var(--bd);border-radius:4px;padding:1px 5px;font-size:12px}
+  button{background:var(--accent);color:#fff;border:none;border-radius:8px;padding:9px 16px;
+         cursor:pointer;font-size:14px;transition:.15s}
+  button.ghost{background:var(--card2);color:var(--fg);border:1px solid var(--bd)}
+  button.ghost:hover{border-color:var(--accent);color:var(--accent)}
+  button.danger{background:var(--err)}
+  button:active{transform:translateY(1px)}
+  .switch{display:inline-flex;align-items:center;gap:8px;cursor:pointer;user-select:none}
+  .switch .knob{width:42px;height:24px;border-radius:12px;background:var(--bd);position:relative;transition:.2s}
+  .switch .knob::after{content:'';position:absolute;top:2px;left:2px;width:20px;height:20px;border-radius:50%;
+       background:#fff;transition:.2s;box-shadow:0 1px 3px rgba(0,0,0,.2)}
+  .switch.on .knob{background:var(--accent)}
+  .switch.on .knob::after{left:20px}
+  .btn-preview{display:inline-block;padding:6px 14px;border-radius:6px;margin:4px;font-size:13px}
+  .btn-preview.s0{background:#f0f2f7;color:var(--fg);border:1px solid var(--bd)}
+  .btn-preview.s1{background:transparent;color:var(--accent);border:2px solid var(--accent)}
+  .btn-preview.s2{background:transparent;color:var(--fg);border:2px solid var(--fg)}
+  .btn-preview.s3{background:transparent;color:var(--err);border:2px solid var(--fg)}
+  .btn-preview.s4{background:var(--accent);color:#fff;border:none}
+  .btn-row-card{background:var(--card2);border:1px solid var(--bd);border-radius:8px;padding:12px;margin-bottom:10px}
+  .btn-row-label{color:var(--mut);font-size:12px;margin-bottom:8px;font-weight:600}
+  .btn-item{display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap}
+  .btn-item input,.btn-item select{min-width:100px;flex:1}
+  .btn-item .btn-type{max-width:120px}
+  .btn-item .btn-style{max-width:140px}
+  .btn-item .btn-actions{display:flex;gap:4px}
+  .icon-btn{width:28px;height:28px;border:1px solid var(--bd);background:var(--card2);color:var(--mut);
+    border-radius:6px;cursor:pointer;font-size:12px;display:inline-flex;align-items:center;justify-content:center;transition:.15s}
+  .icon-btn:hover{border-color:var(--accent);color:var(--accent)}
+  .icon-btn.del:hover{border-color:var(--err);color:var(--err)}
+  .preview-box{background:var(--bg);border:1px dashed var(--bd);border-radius:8px;padding:14px;
+    font-size:13px;line-height:1.8;white-space:pre-wrap;word-break:break-word}
+  .preview-box img{display:block;margin-top:10px;max-width:100%;border-radius:8px}
+  .toast{position:fixed;bottom:22px;left:50%;transform:translateX(-50%) translateY(20px);
+    background:#1f2330;color:#fff;padding:10px 18px;border-radius:8px;opacity:0;transition:.25s;pointer-events:none;z-index:200}
+  .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+  .hidden{display:none}
+  .toolbar{display:flex;gap:10px;align-items:center;margin-bottom:12px;flex-wrap:wrap}
+  .section-title{font-size:15px;font-weight:700;color:var(--fg);margin-bottom:10px;
+    padding-bottom:6px;border-bottom:2px solid var(--accent);display:inline-block}
+  .md-ref{background:var(--card2);border:1px solid var(--bd);border-radius:8px;padding:12px;margin-top:12px;
+    font-size:12px;line-height:1.8}
+  .md-ref code{background:var(--card);border:1px solid var(--bd);border-radius:4px;padding:1px 6px;color:var(--accent)}
+  /* levels editor */
+  .lv-item{display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap}
+  .lv-item input.lv-num{max-width:80px;min-width:64px}
+  .lv-item input.lv-label{max-width:140px;min-width:90px}
+  .lv-item input.lv-msg{flex:1;min-width:200px}
+  .lv-sep{color:var(--mut)}
+</style>
+</head>
+<body>
+  <h2>今日人品</h2>
+  <div class="sub">纯随机生成每日运势 · 随机图片 · 运势等级与按钮自定义</div>
+
+  <!-- ========== 基本配置 ========== -->
+  <div class="card">
+    <div class="section-title">基本配置</div>
+
+    <div class="row">
+      <label>标题</label>
+      <input type="text" id="cfg-title" placeholder="今日人品">
+      <div class="hint">用于消息标题与 <code>{title}</code> 变量</div>
+    </div>
+
+    <div class="row">
+      <label>计算算法</label>
+      <select id="cfg-algorithm">
+        <option value="linear">线性同余 (当天稳定)</option>
+        <option value="gaussian">正态分布 (当天稳定, 偏中段)</option>
+        <option value="random">真随机 (每次都变)</option>
+      </select>
+      <div class="hint"><b>linear / gaussian</b>: 以「用户ID+日期」为种子, 同一天结果固定、次日变化 (符合"今日"语义)。<b>random</b>: 每次调用都随机。均为纯随机函数, 无外部 API 依赖。</div>
+    </div>
+
+    <div class="row">
+      <label>消息模板</label>
+      <textarea id="cfg-template" placeholder="支持 Markdown 与系统变量"></textarea>
+      <div class="hint">支持系统变量 (见下方说明) 与 Markdown 语法。运势图会自动附加在模板内容下方。</div>
+    </div>
+
+    <div class="toolbar">
+      <button onclick="saveConfig()">💾 保存配置</button>
+      <button class="ghost" onclick="loadConfig()">↻ 刷新</button>
+    </div>
+  </div>
+
+  <!-- ========== 运势图片 ========== -->
+  <div class="card">
+    <div class="section-title">运势图片</div>
+
+    <div class="row">
+      <label>启用图片</label>
+      <div class="switch" id="sw-image" onclick="toggleImage()"><span class="knob"></span><span id="sw-image-text">开启</span></div>
+      <div class="hint">开启后运势文本下方会随机展示一张图片; 加载失败自动降级为纯文本+提示</div>
+    </div>
+
+    <div class="row">
+      <label>图片 API</label>
+      <input type="text" id="cfg-image-api" placeholder="https://api.furry.ist/furry-img/">
+      <div class="hint">随机图片接口 (随机福瑞图片 API)。插件以 <code>?format=json</code> 调用获取真实图片链接。国内访客可改用 <code>https://furry.axzt.top/furry-img/</code></div>
+    </div>
+
+    <div class="row">
+      <label>图片方向</label>
+      <select id="cfg-image-mode">
+        <option value="auto">自动</option>
+        <option value="box">竖屏</option>
+        <option value="large">横屏</option>
+      </select>
+      <label style="min-width:64px">超时</label>
+      <input type="number" id="cfg-image-timeout" value="5" min="1" max="30" step="1" style="max-width:90px">
+      <span style="color:var(--mut);font-size:13px">秒</span>
+      <label style="min-width:64px">最大宽</label>
+      <input type="number" id="cfg-image-width" value="360" min="0" max="2000" step="10" style="max-width:90px">
+      <span style="color:var(--mut);font-size:13px">px (0=原图)</span>
+    </div>
+
+    <div class="row">
+      <label>失败提示</label>
+      <input type="text" id="cfg-image-fail" placeholder="（今日运势图加载失败，仅展示运势~）">
+      <div class="hint">图片获取失败时追加到运势文本后的提示文案</div>
+    </div>
+  </div>
+
+  <!-- ========== 运势等级 ========== -->
+  <div class="card">
+    <div class="section-title">运势等级</div>
+    <div class="hint" style="margin-bottom:10px">
+      人品值 (0~100) 命中的区间决定运势名称与文案。从上到下匹配第一个命中的区间。
+      <code>{level}</code> = 名称, <code>{message}</code> = 文案。
+    </div>
+    <div id="lv-editor"></div>
+    <div class="toolbar">
+      <button onclick="addLevel()">+ 添加等级</button>
+      <button class="ghost" onclick="resetLevels()">↺ 恢复默认等级</button>
+    </div>
+  </div>
+
+  <!-- ========== 消息按钮编辑 ========== -->
+  <div class="card">
+    <div class="section-title">消息按钮</div>
+    <div class="hint" style="margin-bottom:10px">
+      添加按钮后, 今日人品的回复消息底部会附带这些按钮 (二维数组, 行×列, 与关键词回复/今日老婆同一套按钮组件)。
+    </div>
+    <div id="btn-editor"></div>
+    <div class="toolbar">
+      <button onclick="addBtnRow()">+ 添加一行按钮</button>
+      <button class="ghost" onclick="previewButtons()">👁 预览按钮</button>
+    </div>
+    <div id="btn-preview-area" class="hidden" style="margin-top:10px">
+      <div style="font-size:12px;color:var(--mut);margin-bottom:6px">按钮预览:</div>
+      <div id="btn-preview-render"></div>
+    </div>
+  </div>
+
+  <!-- ========== 消息预览 ========== -->
+  <div class="card">
+    <div class="section-title">消息预览</div>
+    <div class="hint" style="margin-bottom:10px">用示例用户实时计算一条样例运势 (含随机图片)</div>
+    <div class="preview-box" id="preview-box">点击下方「刷新预览」生成样例…</div>
+    <div class="toolbar" style="margin-top:10px">
+      <button class="ghost" onclick="loadPreview()">↻ 刷新预览</button>
+    </div>
+
+    <div class="md-ref">
+      <b>系统变量 (可用于标题/模板/失败提示/按钮回复):</b><br>
+      <code>{at}</code>/<code>{user_at}</code> @调用者 ·
+      <code>{user_id}</code> 调用者 openid ·
+      <code>{username}</code> 调用者昵称<br>
+      <code>{score}</code> 人品值 ·
+      <code>{level}</code> 运势名称 ·
+      <code>{message}</code> 运势文案 ·
+      <code>{title}</code> 标题 ·
+      <code>{date}</code> 日期<br>
+      <span style="color:var(--mut)">未知占位符会原样保留, 不会报错。</span>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+<script>
+const qs = new URLSearchParams(location.search);
+const TOKEN = qs.get('token') || '';
+const _bm = location.pathname.match(/^(.*)\/api\/web-pages\//);
+const API = (_bm ? _bm[1] : '') + '/api/ext/jrrp';
+
+let CONFIG = {};
+let BUTTONS = [];
+let LEVELS = [];
+const DEFAULT_LEVELS = [
+  {min:100,max:100,label:'欧皇附体',message:'人品溢出天际，今天宜买彩票、表白、开新坑！'},
+  {min:90,max:99,label:'大吉',message:'诸事皆宜，好运连连，放手去做吧~'},
+  {min:70,max:89,label:'中吉',message:'今天是个好日子，把握机会努力一把！'},
+  {min:50,max:69,label:'小吉',message:'平稳顺遂的一天，保持好心情就好。'},
+  {min:30,max:49,label:'末吉',message:'运势平平，按部就班、谨慎行事为妙。'},
+  {min:10,max:29,label:'凶',message:'今天宜低调，避免冲动消费与争执。'},
+  {min:0,max:9,label:'大凶',message:'诸事不顺，喝杯热水冷静一下，明天会更好。'},
+];
+
+function $(id){ return document.getElementById(id); }
+function esc(s){ return (s==null?'':String(s)).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function toast(m){ const t=$('toast'); t.textContent=m; t.classList.add('show'); setTimeout(()=>t.classList.remove('show'),1800); }
+function hdr(){ return {'Content-Type':'application/json','Authorization':'Bearer '+TOKEN}; }
+async function api(path, method, body){
+  const sep = path.includes('?') ? '&' : '?';
+  const r = await fetch(API+path+(method==='GET'?(sep+'token='+TOKEN):''), {
+    method: method||'GET', headers: hdr(), body: body?JSON.stringify(body):undefined });
+  return r.json();
+}
+
+function applyTheme(){
+  let ps=null;
+  try{ if(window.parent && window.parent!==window) ps=getComputedStyle(window.parent.document.documentElement); }catch(e){ ps=null; }
+  if(!ps) return;
+  const g=n=>ps.getPropertyValue(n).trim();
+  const map={'--bg':['--bg','--background'],'--card':['--bg2','--bg-float','--card'],
+    '--card2':['--bg3','--bg2'],'--fg':['--text','--fg'],
+    '--mut':['--text3','--text2','--muted'],'--bd':['--border','--bd'],
+    '--accent':['--primary','--accent']};
+  const root=document.documentElement.style;
+  for(const k in map){ for(const v of map[k]){ const val=g(v); if(val){ root.setProperty(k,val); break; } } }
+}
+
+// ===== 加载配置 =====
+async function loadConfig(){
+  const j = await api('/config','GET');
+  if(!j.ok){ toast('加载失败'); return; }
+  CONFIG = j.data || {};
+  BUTTONS = CONFIG.buttons || [];
+  LEVELS = (CONFIG.levels && CONFIG.levels.length) ? CONFIG.levels : DEFAULT_LEVELS.map(x=>Object.assign({},x));
+  renderConfig();
+  renderLevels();
+  renderBtnEditor();
+}
+
+function renderConfig(){
+  $('cfg-title').value = CONFIG.title || '';
+  $('cfg-template').value = CONFIG.template || '';
+  $('cfg-algorithm').value = CONFIG.algorithm || 'linear';
+  $('cfg-image-api').value = CONFIG.image_api || '';
+  $('cfg-image-mode').value = CONFIG.image_mode || 'auto';
+  $('cfg-image-timeout').value = (CONFIG.image_timeout != null ? CONFIG.image_timeout : 5);
+  $('cfg-image-width').value = (CONFIG.image_width != null ? CONFIG.image_width : 360);
+  $('cfg-image-fail').value = CONFIG.image_fail_text || '';
+  const on = CONFIG.enable_image !== false;
+  $('sw-image').classList.toggle('on', on);
+  $('sw-image-text').textContent = on ? '开启' : '关闭';
+}
+
+function toggleImage(){
+  CONFIG.enable_image = !(CONFIG.enable_image !== false);
+  $('sw-image').classList.toggle('on', CONFIG.enable_image);
+  $('sw-image-text').textContent = CONFIG.enable_image ? '开启' : '关闭';
+}
+
+// ===== 运势等级编辑 =====
+function renderLevels(){
+  const box = $('lv-editor');
+  if(!LEVELS.length){ box.innerHTML = '<div style="color:var(--mut);text-align:center;padding:16px">暂无等级</div>'; return; }
+  box.innerHTML = LEVELS.map((lv,i)=>`
+    <div class="lv-item">
+      <input class="lv-num" type="number" min="0" max="100" value="${lv.min}" onchange="updLevel(${i},'min',this.value)">
+      <span class="lv-sep">~</span>
+      <input class="lv-num" type="number" min="0" max="100" value="${lv.max}" onchange="updLevel(${i},'max',this.value)">
+      <input class="lv-label" type="text" value="${esc(lv.label||'')}" placeholder="名称" onchange="updLevel(${i},'label',this.value)">
+      <input class="lv-msg" type="text" value="${esc(lv.message||'')}" placeholder="文案" onchange="updLevel(${i},'message',this.value)">
+      <button class="icon-btn del" title="删除" onclick="delLevel(${i})">✕</button>
+    </div>`).join('');
+}
+function updLevel(i,key,val){ LEVELS[i][key] = (key==='min'||key==='max') ? parseInt(val,10) : val; }
+function addLevel(){ LEVELS.push({min:0,max:0,label:'新等级',message:''}); renderLevels(); }
+function delLevel(i){ LEVELS.splice(i,1); renderLevels(); }
+function resetLevels(){ LEVELS = DEFAULT_LEVELS.map(x=>Object.assign({},x)); renderLevels(); toast('已恢复默认等级 (需保存)'); }
+
+// ===== 保存配置 =====
+async function saveConfig(){
+  const payload = {
+    title: $('cfg-title').value,
+    template: $('cfg-template').value,
+    algorithm: $('cfg-algorithm').value,
+    enable_image: CONFIG.enable_image !== false,
+    image_api: $('cfg-image-api').value,
+    image_mode: $('cfg-image-mode').value,
+    image_timeout: parseInt($('cfg-image-timeout').value,10) || 5,
+    image_width: parseInt($('cfg-image-width').value,10) || 0,
+    image_fail_text: $('cfg-image-fail').value,
+    levels: LEVELS,
+    buttons: BUTTONS,
+  };
+  const j = await api('/config','POST', payload);
+  if(j.ok){ toast('✅ 配置已保存, 实时生效'); }
+  else toast(j.message || '保存失败');
+}
+
+// ===== 消息预览 =====
+async function loadPreview(){
+  const box = $('preview-box');
+  box.textContent = '生成中…';
+  const j = await api('/preview','GET');
+  if(!j.ok){ box.textContent = '预览失败'; return; }
+  let html = esc(j.text).replace(/\n/g,'<br>');
+  if(j.image_url){
+    html += `<img src="${esc(j.image_url)}" alt="运势图" onerror="this.style.display='none'">`;
+  } else if(j.image_failed){
+    html += '<br><span style="color:var(--err)">[图片获取失败 — 实际发送时会降级为纯文本+提示]</span>';
+  }
+  box.innerHTML = html;
+}
+
+// ===== 消息按钮编辑器 =====
+const BTN_TYPES = [
+  {value:0, label:'跳转链接'},
+  {value:1, label:'回调按钮'},
+  {value:2, label:'输入指令'},
+];
+const BTN_STYLES = [
+  {value:0, label:'灰框灰字'},
+  {value:1, label:'蓝框蓝字'},
+  {value:2, label:'黑框黑字'},
+  {value:3, label:'黑框红字'},
+  {value:4, label:'蓝底白字'},
+];
+
+function renderBtnEditor(){
+  const box = $('btn-editor');
+  if(!BUTTONS.length){
+    box.innerHTML = '<div style="color:var(--mut);text-align:center;padding:20px">暂无按钮, 点击「添加一行按钮」开始配置</div>';
+    return;
+  }
+  box.innerHTML = BUTTONS.map((row, ri) => {
+    const rowHtml = row.map((btn, bi) => `
+      <div class="btn-item">
+        <input type="text" value="${esc(btn.text||'')}" placeholder="按钮文字"
+               onchange="updateBtn(${ri},${bi},'text',this.value)" style="min-width:120px">
+        <select class="btn-type" onchange="updateBtn(${ri},${bi},'type',parseInt(this.value))">
+          ${BTN_TYPES.map(t=>`<option value="${t.value}" ${btn.type===t.value?'selected':''}>${t.label}</option>`).join('')}
+        </select>
+        <input type="text" value="${esc(btn.data||btn.link||'')}" placeholder="URL/回调/指令"
+               onchange="updateBtn(${ri},${bi},'data',this.value)" style="min-width:140px">
+        <select class="btn-style" onchange="updateBtn(${ri},${bi},'style',parseInt(this.value))">
+          ${BTN_STYLES.map(s=>`<option value="${s.value}" ${btn.style===s.value?'selected':''}>${s.label}</option>`).join('')}
+        </select>
+        <div class="btn-actions">
+          <button class="icon-btn" title="复制" onclick="dupBtn(${ri},${bi})">⧉</button>
+          <button class="icon-btn del" title="删除" onclick="delBtn(${ri},${bi})">✕</button>
+        </div>
+      </div>
+      ${btn.type===1?`<div class="btn-item" style="margin-top:-4px">
+        <input type="text" value="${esc(btn.callback_reply||'')}" placeholder="点击回复 (可选, 支持变量如 {at} {score})"
+               onchange="updateBtn(${ri},${bi},'callback_reply',this.value)" style="flex:1;min-width:240px">
+      </div>`:''}
+    `).join('');
+
+    return `<div class="btn-row-card">
+      <div class="btn-row-label">第 ${ri+1} 行按钮</div>
+      ${rowHtml}
+      <button class="ghost" style="font-size:12px;padding:5px 10px" onclick="addBtn(${ri})">+ 添加按钮</button>
+      <button class="icon-btn del" style="float:right" title="删除整行" onclick="delBtnRow(${ri})">✕ 删除行</button>
+    </div>`;
+  }).join('');
+}
+
+function updateBtn(ri, bi, key, value){
+  if(key==='data' && BUTTONS[ri][bi].type === 0){
+    BUTTONS[ri][bi].link = value;
+  }
+  BUTTONS[ri][bi][key] = value;
+  if(key==='type') renderBtnEditor();
+}
+function addBtnRow(){ BUTTONS.push([{text:'再来一次', type:2, data:'今日人品', style:1}]); renderBtnEditor(); }
+function addBtn(ri){ BUTTONS[ri].push({text:'按钮', type:2, data:'', style:1}); renderBtnEditor(); }
+function delBtnRow(ri){ BUTTONS.splice(ri, 1); renderBtnEditor(); }
+function delBtn(ri, bi){ BUTTONS[ri].splice(bi, 1); if(!BUTTONS[ri].length) BUTTONS.splice(ri, 1); renderBtnEditor(); }
+function dupBtn(ri, bi){ const copy = Object.assign({}, BUTTONS[ri][bi]); BUTTONS[ri].splice(bi+1, 0, copy); renderBtnEditor(); }
+
+function previewButtons(){
+  const area = $('btn-preview-area');
+  area.classList.remove('hidden');
+  const render = $('btn-preview-render');
+  if(!BUTTONS.length){ render.innerHTML = '<span style="color:var(--mut)">暂无按钮</span>'; return; }
+  render.innerHTML = BUTTONS.map(row =>
+    row.map(btn => `<span class="btn-preview s${btn.style||1}">${esc(btn.text||'按钮')}</span>`).join(' ')
+  ).join('<br>');
+}
+
+// ===== 初始化 =====
+applyTheme();
+loadConfig();
+</script>
+</body>
+</html>

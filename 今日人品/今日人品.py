@@ -15,11 +15,13 @@
 import os
 import re
 import sys
+import json
 import math
 import random
 import asyncio
 import importlib.util as _ilu
 from datetime import datetime
+from types import SimpleNamespace
 
 import core.plugin.context as _ctx_mod
 from core.plugin.decorators import handler, on_load, on_unload
@@ -80,7 +82,7 @@ DEFAULT_LEVELS = [
 
 DEFAULT_CONFIG = {
     'title': '今日人品',
-    'template': '🎴 **{title}**\n\n{at}\n\n今日人品值：**{score}** / 100\n今日运势：**{level}**\n\n{message}',
+    'template': '{fortune_block}',
     'algorithm': 'linear',
     'levels': DEFAULT_LEVELS,
     'enable_image': True,
@@ -93,7 +95,94 @@ DEFAULT_CONFIG = {
 }
 
 # 支持的系统变量 (用于 Web 面板说明与变量替换)
-SUPPORTED_VARS = ('user_id', 'username', 'user_at', 'at', 'score', 'level', 'message', 'title', 'date')
+SUPPORTED_VARS = (
+    'user_id', 'username', 'user_at', 'at', 'score', 'level', 'message',
+    'category', 'stars', 'sign', 'fortune_text', 'fortune_block', 'title', 'date',
+)
+
+# ─── 运势语录库 (HTML 代码块格式: <等级+类别 ★★★★☆☆☆> + 短签 + 长签文) ───
+# 参考 best-jrrp 思路并收集公开「今日运势」语录, 随插件打包为 今日人品_语录.json,
+# 按运势等级 (level.label) 分组; 选取以「用户ID+日期」种子稳定。
+_QUOTES_FILE = '今日人品_语录.json'
+_MAX_STARS = 7
+_quotes_cache = None
+
+
+def _load_quotes():
+    """加载并缓存语录库 {等级: [{category, stars, sign, text}, ...]}。
+
+    文件缺失/损坏时返回空 dict, 由调用方降级到等级文案 (不影响主流程)。
+    """
+    global _quotes_cache
+    if _quotes_cache is not None:
+        return _quotes_cache
+    data = {}
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), _QUOTES_FILE)
+    try:
+        with open(path, 'r', encoding='utf-8') as f:
+            raw = json.load(f)
+        for label, items in (raw or {}).items():
+            if str(label).startswith('_') or not isinstance(items, list):
+                continue
+            entries = []
+            for e in items:
+                if not isinstance(e, dict):
+                    continue
+                try:
+                    st = int(e.get('stars', 0))
+                except (TypeError, ValueError):
+                    st = 0
+                entries.append({
+                    'category': str(e.get('category', '')),
+                    'stars': max(0, min(_MAX_STARS, st)),
+                    'sign': str(e.get('sign', '')),
+                    'text': str(e.get('text', '')),
+                })
+            if entries:
+                data[str(label)] = entries
+    except Exception as e:
+        log.warning(f'[今日人品]加载语录库失败, 降级为等级文案: {e}')
+    _quotes_cache = data
+    return data
+
+
+def render_stars(n):
+    """渲染星级: n 个实心 ★ 补足到 7 个空心 ☆ (越界自动夹取到 0~7)。"""
+    try:
+        n = int(n)
+    except (TypeError, ValueError):
+        n = 0
+    n = max(0, min(_MAX_STARS, n))
+    return '★' * n + '☆' * (_MAX_STARS - n)
+
+
+def pick_quote(level_label, seed):
+    """按种子稳定地为某运势等级挑选一条语录; 该等级无语录时回退到全库, 仍无则 None。"""
+    quotes = _load_quotes()
+    pool = quotes.get(level_label)
+    if not pool:
+        pool = [e for lst in quotes.values() for e in lst] or None
+    if not pool:
+        return None
+    try:
+        idx = int(seed) % len(pool)
+    except (TypeError, ValueError):
+        idx = 0
+    return dict(pool[idx])
+
+
+def build_fortune_block(level_label, category, stars, sign, text):
+    """组装 HTML 代码块运势文案:
+
+    ```html
+    <等级+类别 ★★★★☆☆☆>
+    短签 (一句话)
+
+    长签文 (一段)
+    ```
+    """
+    head = f'{level_label}+{category}' if category else str(level_label)
+    return f'```html\n<{head} {render_stars(stars)}>\n{sign}\n\n{text}\n```'
 
 
 # ─── 配置校验 ───
@@ -302,14 +391,26 @@ def render_vars(text, variables):
 
 def _build_vars(event, score, level, config, date_str):
     uid = getattr(event, 'user_id', '') or ''
+    label = level.get('label', '')
+    quote = pick_quote(label, _gen_seed(uid, date_str)) or {}
+    category = quote.get('category', '')
+    stars = quote.get('stars', 0)
+    # 语录缺失时降级到等级文案, 保证 fortune_block 始终有内容
+    sign = quote.get('sign', '') or level.get('message', '')
+    fortune_text = quote.get('text', '') or level.get('message', '')
     return {
         'user_id': uid,
         'username': getattr(event, 'username', '') or '',
         'user_at': f'<@{uid}>' if uid else '',
         'at': f'<@{uid}>' if uid else '',
         'score': score,
-        'level': level.get('label', ''),
+        'level': label,
         'message': level.get('message', ''),
+        'category': category,
+        'stars': render_stars(stars),
+        'sign': sign,
+        'fortune_text': fortune_text,
+        'fortune_block': build_fortune_block(label, category, stars, sign, fortune_text),
         'title': config.get('title', DEFAULT_CONFIG['title']),
         'date': date_str,
     }
@@ -500,12 +601,8 @@ async def api_preview(request):
     sample_uid = request.query.get('uid') or 'preview_user'
     score = calc_score(sample_uid, date_str, config.get('algorithm', 'linear'))
     level = pick_level(score, config.get('levels') or DEFAULT_LEVELS)
-    variables = {
-        'user_id': sample_uid, 'username': '示例用户', 'user_at': '@示例用户',
-        'at': '@示例用户', 'score': score, 'level': level.get('label', ''),
-        'message': level.get('message', ''), 'title': config.get('title', ''),
-        'date': date_str,
-    }
+    sample_ev = SimpleNamespace(user_id=sample_uid, username='示例用户')
+    variables = _build_vars(sample_ev, score, level, config, date_str)
     text = render_vars(config.get('template') or DEFAULT_CONFIG['template'], variables)
     image_url = await _fetch_image_url(config) if config.get('enable_image', True) else None
     return web.json_response({

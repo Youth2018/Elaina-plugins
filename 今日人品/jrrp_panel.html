@@ -101,8 +101,8 @@
 
     <div class="row">
       <label>消息模板</label>
-      <textarea id="cfg-template" placeholder="支持 Markdown 与系统变量"></textarea>
-      <div class="hint">支持系统变量 (见下方说明) 与 Markdown 语法。运势图会自动附加在模板内容下方。</div>
+      <textarea id="cfg-template" placeholder="{fortune_block}"></textarea>
+      <div class="hint">支持系统变量 (见下方说明) 与 Markdown 语法。默认 <code>{fortune_block}</code> 输出 HTML 代码块运势签 (<code>&lt;等级+类别 ★★★★☆☆☆&gt;</code> + 短签 + 长签文)。运势图会自动附加在模板内容下方。</div>
     </div>
 
     <div class="toolbar">
@@ -153,8 +153,9 @@
   <div class="card">
     <div class="section-title">运势等级</div>
     <div class="hint" style="margin-bottom:10px">
-      人品值 (0~100) 命中的区间决定运势名称与文案。从上到下匹配第一个命中的区间。
+      人品值 (0~100) 命中的区间决定运势名称。从上到下匹配第一个命中的区间。
       <code>{level}</code> = 名称, <code>{message}</code> = 文案。
+      <br>提示: 签文 (类别/星级/短签/长签文) 取自随插件打包的语录库 <code>今日人品_语录.json</code>, 按等级名称 (<code>label</code>) 匹配。
     </div>
     <div id="lv-editor"></div>
     <div class="toolbar">
@@ -196,7 +197,12 @@
       <code>{username}</code> 调用者昵称<br>
       <code>{score}</code> 人品值 ·
       <code>{level}</code> 运势名称 ·
-      <code>{message}</code> 运势文案 ·
+      <code>{message}</code> 等级文案<br>
+      <code>{category}</code> 类别 ·
+      <code>{stars}</code> 星级(★☆) ·
+      <code>{sign}</code> 一句话短签 ·
+      <code>{fortune_text}</code> 长签文 ·
+      <code>{fortune_block}</code> 完整 HTML 代码块运势签(默认模板)<br>
       <code>{title}</code> 标题 ·
       <code>{date}</code> 日期<br>
       <span style="color:var(--mut)">未知占位符会原样保留, 不会报错。</span>

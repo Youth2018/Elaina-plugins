@@ -20,6 +20,7 @@ import asyncio
 import importlib.util
 import json
 import os
+import re
 import sys
 import tempfile
 import types
@@ -504,7 +505,12 @@ def test_handler_outputs_markdown_with_image():
     content, kw = ev.reply.last
     assert kw.get('msg_type') == 2
     assert '![' in content and 'img.example' in content
-    assert '人品值' in content
+    # 新格式: HTML 代码块 (含星级) 而非旧的「人品值」文案
+    assert '```html' in content
+    assert ('★' in content or '☆' in content)
+    # 图片在代码块之后, 含宽与高两个尺寸 (修复手机不渲染)
+    m = re.search(r'!\[今日运势 #(\d+)px #(\d+)px\]', content)
+    assert m and int(m.group(1)) > 0 and int(m.group(2)) > 0
 
 
 def test_handler_image_failed_degrades_to_text():
@@ -514,7 +520,7 @@ def test_handler_image_failed_degrades_to_text():
     content, kw = ev.reply.last
     assert '![' not in content  # 无图片
     assert '加载失败' in content  # 追加失败提示
-    assert '人品值' in content    # 运势仍展示
+    assert '```html' in content   # 运势代码块仍展示
 
 
 def test_handler_image_disabled_no_image_no_failtext():
@@ -542,9 +548,64 @@ def test_handler_deterministic_score_in_output():
     ev2 = make_event(user_id='SAME')
     run(jrrp.jrrp(ev1, None))
     run(jrrp.jrrp(ev2, None))
-    score = jrrp.calc_score('SAME', TODAY, jrrp.store.get().get('algorithm', 'linear'))
-    assert str(score) in ev1.reply.last[0]
-    assert str(score) in ev2.reply.last[0]
+    # 同一用户同一天: 命中等级与语录块稳定不变
+    cfg = jrrp.store.get()
+    score = jrrp.calc_score('SAME', TODAY, cfg.get('algorithm', 'linear'))
+    label = jrrp.pick_level(score, cfg['levels'])['label']
+    assert label in ev1.reply.last[0]
+    assert ev1.reply.last[0] == ev2.reply.last[0]
+
+
+# ============ 运势语录 / 星级 / HTML 代码块 ============
+
+def test_render_stars_basic():
+    assert jrrp.render_stars(4) == '★★★★☆☆☆'
+    assert jrrp.render_stars(0) == '☆☆☆☆☆☆☆'
+    assert jrrp.render_stars(7) == '★★★★★★★'
+
+
+def test_render_stars_clamps():
+    assert jrrp.render_stars(99) == '★★★★★★★'
+    assert jrrp.render_stars(-3) == '☆☆☆☆☆☆☆'
+    assert jrrp.render_stars('x') == '☆☆☆☆☆☆☆'
+
+
+def test_quotes_cover_all_default_levels():
+    quotes = jrrp._load_quotes()
+    for lv in jrrp.DEFAULT_LEVELS:
+        assert quotes.get(lv['label']), f"缺少 {lv['label']} 的语录"
+
+
+def test_pick_quote_deterministic():
+    seed = jrrp._gen_seed('U1', TODAY)
+    a = jrrp.pick_quote('中吉', seed)
+    b = jrrp.pick_quote('中吉', seed)
+    assert a == b
+    assert a and a['sign'] and a['text']
+
+
+def test_pick_quote_unknown_level_falls_back():
+    q = jrrp.pick_quote('不存在的等级', 3)
+    assert q is not None and q['text']
+
+
+def test_build_fortune_block_format():
+    blk = jrrp.build_fortune_block('中吉', '才艺', 4, '短签一句', '长段落文案')
+    assert blk.startswith('```html\n<中吉+才艺 ★★★★☆☆☆>\n')
+    assert blk.endswith('\n```')
+    assert '短签一句\n\n长段落文案' in blk
+
+
+def test_handler_outputs_html_block_with_header():
+    ev = make_event(user_id='U1')
+    run(jrrp.jrrp(ev, None))
+    content = ev.reply.last[0]
+    cfg = jrrp.store.get()
+    score = jrrp.calc_score('U1', TODAY, cfg.get('algorithm', 'linear'))
+    label = jrrp.pick_level(score, cfg['levels'])['label']
+    m = re.search(r'```html\n<(.+?) ([★☆]{7})>', content)
+    assert m, content
+    assert m.group(1).startswith(label + '+')
 
 
 def test_handler_exception_friendly():
